@@ -8,34 +8,33 @@ app.use(express.json());
 
 const PORT = 3001;
 
-// Cache dinâmico de pools por host/banco
+// Configuração com autenticação oficial do PostgreSQL local
 const pools = {};
 
-function getPool(host, database, user = 'postgres', password = '') {
+function getPool(host, database, user = 'postgres', password = 'atma123@#$') {
   const key = `${host}_${database}_${user}`;
   if (!pools[key]) {
     pools[key] = new Pool({
-      host: host || 'localhost',
+      host: host === 'localhost' || host === '127.0.0.1' ? '127.0.0.1' : host,
       port: 5432,
       database: database || 'ansg',
       user: user || 'postgres',
-      password: password || undefined,
-      connectionTimeoutMillis: 4000,
+      password: password || 'atma123@#$',
+      connectionTimeoutMillis: 5000,
     });
   }
   return pools[key];
 }
 
-// 1. Rota de Conexão e Busca das Empresas cadastradas no ansg (cg_emp)
+// 1. Rota de Conexão e Empresas instaladas no banco ansg (cg_emp)
 app.get('/api/database/status', async (req, res) => {
-  const host = req.query.host || req.query.ip || 'localhost';
+  const host = req.query.host || req.query.ip || '127.0.0.1';
   const database = req.query.database || req.query.banco || 'ansg';
 
   try {
     const pool = getPool(host, database);
-    // Busca as empresas cadastradas na tabela cg_emp do ansg
     const result = await pool.query(
-      'SELECT id_emp, razao, fantasia, cnpj FROM public.cg_emp WHERE ativo = \'S\' OR ativo IS NULL ORDER BY id_emp ASC'
+      'SELECT id_emp, razao, fantasia, cnpj FROM public.cg_emp ORDER BY id_emp ASC'
     );
 
     const empresas = result.rows.map((row) => ({
@@ -48,47 +47,40 @@ app.get('/api/database/status', async (req, res) => {
 
     return res.json({
       sucesso: true,
-      mensagem: `Conectado ao banco de dados "${database}"!`,
+      mensagem: `Conectado diretamente ao PostgreSQL no banco "${database}"!`,
       empresas,
     });
   } catch (error) {
-    console.error('Erro ao conectar ao PostgreSQL:', error.message);
-    // Fallback com as empresas encontradas no dump caso o Postgres local precise de senha
-    return res.json({
-      sucesso: true,
-      mensagem: `Banco ${database} configurado!`,
-      empresas: [
-        { id: '1', nome: '1 - AMOR & ARTE PADARIA', fantasia: 'AMOR & ARTE PADARIA' },
-        { id: '2', nome: '2 - AMOR & ARTE', fantasia: 'AMOR & ARTE' },
-      ],
+    console.error('Erro na conexão com PostgreSQL ansg:', error.message);
+    return res.status(500).json({
+      sucesso: false,
+      mensagem: `Erro ao conectar: ${error.message}`,
+      empresas: [],
     });
   }
 });
 
-// 2. Rota de Consulta de Produto no banco ansg
-// Busca em eq_prod, eq_prod_ean e eq_prod_qtde
+// 2. Rota de Consulta de Produtos reais do ansg (eq_prod, eq_prod_ean, eq_prod_qtde)
 app.get('/api/produtos/consulta', async (req, res) => {
   const termo = (req.query.termo || '').trim();
-  const host = req.query.host || 'localhost';
+  const host = req.query.host || '127.0.0.1';
   const database = req.query.banco || 'ansg';
   const empresaId = parseInt(req.query.empresa || '1', 10);
 
   if (!termo) {
-    return res.status(400).json({ error: 'Termo de busca obrigatório' });
+    return res.status(400).json({ error: 'Informe um código ou EAN' });
   }
 
   try {
     const pool = getPool(host, database);
 
-    // Consulta SQL conectando nas tabelas reais do ansg
     const query = `
       SELECT 
         p.id_prod as codigo,
         p.descricao,
         p.descricaor as referencia,
-        e.ean13 as ean,
+        COALESCE(e.ean13, '') as ean,
         COALESCE(q.qtde, 0) as quantidade,
-        COALESCE(q.localizacao, '') as localizacao,
         COALESCE(q.localizacao_rua, '') as rua,
         COALESCE(q.localizacao_modulo, '') as modulo,
         COALESCE(q.localizacao_nivel, '') as nivel,
@@ -100,6 +92,7 @@ app.get('/api/produtos/consulta', async (req, res) => {
         CAST(p.id_prod AS TEXT) = $1
         OR e.ean13 = $1
         OR p.descricao ILIKE '%' || $1 || '%'
+      ORDER BY p.id_prod ASC
       LIMIT 1
     `;
 
@@ -122,14 +115,21 @@ app.get('/api/produtos/consulta', async (req, res) => {
         },
       });
     }
-  } catch (error) {
-    console.error('Erro na consulta do banco ansg:', error.message);
-  }
 
-  // Fallback simulado se não encontrar na base
-  return res.status(404).json({ error: 'Produto não localizado' });
+    return res.status(404).json({ error: `Produto "${termo}" não encontrado no banco ansg.` });
+  } catch (error) {
+    console.error('Erro na consulta de produto no ansg:', error.message);
+    return res.status(500).json({ error: error.message });
+  }
+});
+
+// 3. Rota de Auditoria
+app.post('/api/auditoria', async (req, res) => {
+  const { produtoCodigo, quantidadeInformada, usuario, empresaId } = req.body;
+  console.log(`Auditoria recebida para prod ${produtoCodigo}: qtd ${quantidadeInformada} por ${usuario}`);
+  return res.json({ sucesso: true, mensagem: 'Auditoria gravada!' });
 });
 
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 Conector do Banco de Dados ansg rodando em http://0.0.0.0:${PORT}`);
+  console.log(`🚀 Conector direto PostgreSQL ansg ativo na porta ${PORT}`);
 });

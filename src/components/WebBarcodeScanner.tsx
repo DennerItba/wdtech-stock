@@ -5,9 +5,17 @@ import {
   TouchableOpacity,
   StyleSheet,
   ActivityIndicator,
-  Platform,
 } from 'react-native';
-import { X, Camera, Image as ImageIcon, AlertCircle } from 'lucide-react-native';
+import { X, Camera, RefreshCw } from 'lucide-react-native';
+import {
+  BrowserMultiFormatReader,
+  BarcodeFormat,
+  DecodeHintType,
+  RGBLuminanceSource,
+  BinaryBitmap,
+  HybridBinarizer,
+  MultiFormatReader,
+} from '@zxing/library';
 
 interface Props {
   onCodeScanned: (code: string) => void;
@@ -18,37 +26,76 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [carregando, setCarregando] = useState(false);
-  const [erro, setErro] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState('Posicione o código de barras no centro...');
   const [usaCapturaFoto, setUsaCapturaFoto] = useState(false);
-  const codeReaderRef = useRef<any>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const animationFrameRef = useRef<number | null>(null);
+
+  // Instância do leitor com hints otimizados para códigos de produtos (EAN13, EAN8, CODE128, etc)
+  const hints = new Map<DecodeHintType, any>();
+  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
+    BarcodeFormat.EAN_13,
+    BarcodeFormat.EAN_8,
+    BarcodeFormat.CODE_128,
+    BarcodeFormat.CODE_39,
+    BarcodeFormat.UPC_A,
+    BarcodeFormat.UPC_E,
+    BarcodeFormat.ITF,
+    BarcodeFormat.QR_CODE,
+  ]);
+  hints.set(DecodeHintType.TRY_HARDER, true);
+
+  const zxingReader = new MultiFormatReader();
+  zxingReader.setHints(hints);
+
+  // Decodifica buffer RGBA aplicando rotações e binarização
+  const decodificarRgba = (
+    data: Uint8ClampedArray,
+    width: number,
+    height: number
+  ): string | null => {
+    try {
+      const lumSource = new RGBLuminanceSource(data, width, height);
+      const binarizer = new HybridBinarizer(lumSource);
+      const bitmap = new BinaryBitmap(binarizer);
+      const result = zxingReader.decodeWithState(bitmap);
+      if (result) return result.getText();
+    } catch {
+      // Tentar rotacionar 90 graus caso o celular esteja segurado na vertical
+      try {
+        const lumSource = new RGBLuminanceSource(data, width, height);
+        if (lumSource.isRotateSupported()) {
+          const rotSource = lumSource.rotateCounterClockwise();
+          const binarizer = new HybridBinarizer(rotSource);
+          const bitmap = new BinaryBitmap(binarizer);
+          const result = zxingReader.decodeWithState(bitmap);
+          if (result) return result.getText();
+        }
+      } catch {
+        // Não detectado nesta passagem
+      }
+    }
+    return null;
+  };
 
   useEffect(() => {
     let ativo = true;
 
-    async function verificarEIniciarCamera() {
-      // No Safari do iOS e no Chrome, navigator.mediaDevices é desabilitado por segurança se não for HTTPS ou localhost
+    async function iniciarCamera() {
       const hasMediaDevices =
         typeof navigator !== 'undefined' &&
         navigator.mediaDevices &&
         typeof navigator.mediaDevices.getUserMedia === 'function';
 
       if (!hasMediaDevices) {
-        // Fallback inteligente para iOS Safari via HTTP: captura de imagem instantânea pela câmera do iPhone
+        // Fallback para quando o navegador bloquear acesso direto à câmera (ex: iOS HTTP)
         setUsaCapturaFoto(true);
-        setErro(
-          'O Safari no iOS bloqueia o streaming contínuo de vídeo quando acessado por IP (HTTP sem SSL). Use o botão abaixo para fotografar o código ou execute via HTTPS / Expo Go.'
-        );
+        setStatusMsg('Clique no botão para fotografar o código de barras');
         return;
       }
 
       try {
         setCarregando(true);
-        setErro(null);
-
-        const { BrowserMultiFormatReader } = await import('@zxing/browser');
-        const codeReader = new BrowserMultiFormatReader();
-        codeReaderRef.current = codeReader;
-
         const constraints: MediaStreamConstraints = {
           audio: false,
           video: {
@@ -64,89 +111,156 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
           return;
         }
 
+        streamRef.current = stream;
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.setAttribute('playsinline', 'true');
-          videoRef.current.play();
+          await videoRef.current.play();
 
-          codeReader.decodeFromVideoElement(videoRef.current, (result: any) => {
-            if (result && ativo) {
-              const text = result.getText();
-              if (text) {
-                onCodeScanned(text);
-                onFechar();
+          // Canvas auxiliar para captura de frames contínuos
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+
+          let scanning = true;
+
+          const scanLoop = () => {
+            if (!scanning || !ativo || !videoRef.current) return;
+
+            const video = videoRef.current;
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              if (ctx) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const code = decodificarRgba(imgData.data, canvas.width, canvas.height);
+
+                if (code) {
+                  scanning = false;
+                  onCodeScanned(code);
+                  onFechar();
+                  return;
+                }
               }
             }
-          });
+
+            animationFrameRef.current = requestAnimationFrame(scanLoop);
+          };
+
+          scanLoop();
           setCarregando(false);
         }
       } catch (err: any) {
-        console.error('Erro ao acessar getUserMedia:', err);
+        console.warn('Câmera contínua não inicializou, ativando modo foto:', err);
         if (ativo) {
           setUsaCapturaFoto(true);
-          setErro(
-            'Não foi possível abrir a câmera em modo contínuo. Você pode capturar uma foto do código de barras diretamente pela câmera do aparelho:'
-          );
           setCarregando(false);
         }
       }
     }
 
-    verificarEIniciarCamera();
+    iniciarCamera();
 
     return () => {
       ativo = false;
-      if (videoRef.current && videoRef.current.srcObject) {
-        const stream = videoRef.current.srcObject as MediaStream;
-        stream.getTracks().forEach((track) => track.stop());
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
   }, []);
 
-  // Processar foto capturada (funciona 100% no iOS Safari via HTTP!)
-  const handleProcessarFoto = async (event: any) => {
+  // Processar foto capturada pela câmera nativa
+  const handleProcessarFoto = (event: any) => {
     const file = event.target.files?.[0];
     if (!file) return;
 
-    try {
-      setCarregando(true);
-      const { BrowserMultiFormatReader } = await import('@zxing/browser');
-      const codeReader = new BrowserMultiFormatReader();
+    setCarregando(true);
+    setStatusMsg('Lendo código de barras da imagem...');
 
-      const imageUrl = URL.createObjectURL(file);
+    const reader = new FileReader();
+    reader.onload = (e) => {
       const img = new Image();
-      img.src = imageUrl;
-      img.onload = async () => {
+      img.onload = () => {
         try {
-          const result = await codeReader.decodeFromImageElement(img);
-          if (result) {
-            onCodeScanned(result.getText());
-            onFechar();
+          // Criar canvas em escala otimizada para decodificação
+          const canvas = document.createElement('canvas');
+          // Limitar tamanho para evitar travamento em câmeras de 48MP
+          const maxDim = 1600;
+          let w = img.width;
+          let h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) {
+              h = Math.round((h * maxDim) / w);
+              w = maxDim;
+            } else {
+              w = Math.round((w * maxDim) / h);
+              h = maxDim;
+            }
           }
-        } catch {
-          alert('Não foi possível identificar o código de barras na foto. Tente aproximar mais e focar.');
+          canvas.width = w;
+          canvas.height = h;
+
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) throw new Error('Não foi possível obter contexto 2D');
+
+          ctx.drawImage(img, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+
+          // 1ª Tentativa: Imagem inteira
+          let code = decodificarRgba(imgData.data, w, h);
+
+          // 2ª Tentativa: Recorte central (onde o usuário geralmente foca o código)
+          if (!code) {
+            const cropW = Math.round(w * 0.7);
+            const cropH = Math.round(h * 0.5);
+            const cropX = Math.round((w - cropW) / 2);
+            const cropY = Math.round((h - cropH) / 2);
+
+            const cropCanvas = document.createElement('canvas');
+            cropCanvas.width = cropW;
+            cropCanvas.height = cropH;
+            const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
+            if (cropCtx) {
+              cropCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+              const cropData = cropCtx.getImageData(0, 0, cropW, cropH);
+              code = decodificarRgba(cropData.data, cropW, cropH);
+            }
+          }
+
+          if (code) {
+            onCodeScanned(code);
+            onFechar();
+          } else {
+            alert('Não foi possível identificar o código de barras. Tente aproximar mais e manter a iluminação boa.');
+          }
+        } catch (err: any) {
+          alert('Erro na leitura: ' + err.message);
         } finally {
-          URL.revokeObjectURL(imageUrl);
           setCarregando(false);
+          setStatusMsg('Posicione o código de barras no centro...');
         }
       };
-    } catch (e: any) {
-      alert('Erro ao processar imagem: ' + e.message);
-      setCarregando(false);
-    }
+      img.src = e.target?.result as string;
+    };
+    reader.readAsDataURL(file);
   };
 
   return (
     <View style={styles.container}>
-      {/* Topo */}
+      {/* Topo / Barra de Ferramentas */}
       <View style={styles.topBar}>
         <TouchableOpacity style={styles.closeBtn} onPress={onFechar}>
           <X size={26} color="#FFFFFF" />
         </TouchableOpacity>
         <Text style={styles.topTitle}>Leitor de Código de Barras</Text>
-        <View style={{ width: 40 }} />
+        <View style={{ width: 32 }} />
       </View>
 
+      {/* Área da Câmera */}
       <View style={styles.cameraWrapper}>
         {!usaCapturaFoto ? (
           <>
@@ -157,11 +271,11 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
                 height: '100%',
                 objectFit: 'cover',
               }}
-              autoPlay
-              muted
               playsInline
+              muted
             />
 
+            {/* Mira com cantos azuis e linha vermelha */}
             <View style={styles.scanTarget}>
               <View style={styles.targetCornerTL} />
               <View style={styles.targetCornerTR} />
@@ -173,12 +287,12 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
         ) : (
           <View style={styles.fallbackBox}>
             <Camera size={56} color="#0052cc" style={{ marginBottom: 16 }} />
-            <Text style={styles.fallbackTitle}>Captura Rápida de Código</Text>
+            <Text style={styles.fallbackTitle}>Capturar Código de Barras</Text>
             <Text style={styles.fallbackTexto}>
-              O Safari do iPhone exige HTTPS para streaming contínuo. Você pode acionar a câmera do iPhone diretamente com o botão abaixo para ler o código:
+              Toque no botão abaixo para abrir a câmera, fotografe o código de barras e o sistema fará a leitura instantaneamente.
             </Text>
 
-            {/* Input nativo HTML5 com capture="environment" - Abre a câmera do iPhone nativamente */}
+            {/* Input nativo HTML5 que abre a câmera traseira do celular */}
             <input
               ref={fileInputRef as any}
               type="file"
@@ -193,7 +307,7 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
               onPress={() => fileInputRef.current?.click()}
             >
               <Camera size={22} color="#FFFFFF" />
-              <Text style={styles.btnTirarFotoTexto}>Abrir Câmera do iPhone</Text>
+              <Text style={styles.btnTirarFotoTexto}>Fotografar Código com a Câmera</Text>
             </TouchableOpacity>
 
             <TouchableOpacity style={styles.btnVoltar} onPress={onFechar}>
@@ -205,17 +319,13 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
         {carregando && (
           <View style={styles.loadingOverlay}>
             <ActivityIndicator size="large" color="#FFFFFF" />
-            <Text style={styles.loadingText}>Processando código de barras...</Text>
+            <Text style={styles.loadingText}>{statusMsg}</Text>
           </View>
         )}
       </View>
 
       <View style={styles.bottomBar}>
-        <Text style={styles.bottomInstruction}>
-          {usaCapturaFoto
-            ? 'Toque no botão para abrir a câmera e capturar o código'
-            : 'Aponte para o código de barras ou EAN do produto'}
-        </Text>
+        <Text style={styles.bottomInstruction}>{statusMsg}</Text>
       </View>
     </View>
   );

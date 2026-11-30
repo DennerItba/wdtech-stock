@@ -1,54 +1,58 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
-  StyleSheet,
   ScrollView,
+  StyleSheet,
   ActivityIndicator,
-  Alert,
   Modal,
+  Alert,
 } from 'react-native';
-import { ProdutoEstoque, ServerConfig } from '../types';
+import {
+  Camera,
+  Search,
+  Settings,
+  Database,
+  ClipboardList,
+  CheckCircle2,
+  X,
+  Package,
+  Layers,
+  Building,
+} from 'lucide-react-native';
+import { ProdutoEstoque, ConfiguracaoServidor } from '../types';
 import { ApiService } from '../services/api';
 import { StorageService } from '../services/storage';
-import {
-  Settings,
-  Search,
-  RotateCcw,
-  Camera,
-  ClipboardList,
-  AlertCircle,
-  Barcode,
-  Database,
-} from 'lucide-react-native';
+import { UniversalBarcodeScanner } from '../components/UniversalBarcodeScanner';
 
 interface Props {
-  config: ServerConfig;
   onAbrirConfig: () => void;
-  onAbrirCamera: (onScanned: (code: string) => void) => void;
 }
 
-// Formatação oficial do domínio dm_qtde do ansg (Float com 3 casas decimais, padrão brasileiro: 1.311,000)
-export const formatarQuantidadeAnsg = (valor: number | string): string => {
-  if (typeof valor === 'string') {
-    valor = parseFloat(valor.replace(/\./g, '').replace(',', '.'));
-  }
-  if (isNaN(valor)) return '0,000';
-  return valor.toLocaleString('pt-BR', {
+// Formatação idêntica ao domínio dm_qtde do ANSG (3 casas decimais com separador de milhar)
+function formatarQuantidadeAnsg(val: number | string): string {
+  if (val === undefined || val === null || val === '') return '0,000';
+  const num = typeof val === 'string' ? parseFloat(val.replace(/\./g, '').replace(',', '.')) : val;
+  if (isNaN(num)) return '0,000';
+  return num.toLocaleString('pt-BR', {
     minimumFractionDigits: 3,
     maximumFractionDigits: 3,
   });
-};
+}
 
-export const ConsultaRapidaScreen: React.FC<Props> = ({
-  config,
-  onAbrirConfig,
-  onAbrirCamera,
-}) => {
+export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [codigoInput, setCodigoInput] = useState('');
   const [carregando, setCarregando] = useState(false);
+  const [cameraAtiva, setCameraAtiva] = useState(false);
+  const [config, setConfig] = useState<ConfiguracaoServidor>({
+    servidorIp: '192.168.1.11',
+    servidorPorta: '5432',
+    empresaId: '1',
+    nomeBanco: 'ansg',
+  });
+
   const [produto, setProduto] = useState<ProdutoEstoque | null>(null);
   const [erroMsg, setErroMsg] = useState<string | null>(null);
 
@@ -58,9 +62,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
   const consultar = async (termoParaConsultar?: string) => {
-    const termo = termoParaConsultar || codigoInput;
-    if (!termo.trim()) {
-      Alert.alert('Atenção', 'Informe o código do produto ou leia o código de barras.');
+    const termo = (termoParaConsultar ?? codigoInput).trim();
+    if (!termo) {
+      Alert.alert('Atenção', 'Informe um código ou realize o escaneamento.');
       return;
     }
 
@@ -69,31 +73,29 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     setProduto(null);
 
     try {
-      const res = await ApiService.consultarProduto(termo);
-      if (res) {
-        setProduto(res);
-        setCodigoInput(res.codigo);
+      const prod = await ApiService.consultarProduto(termo);
+      if (prod) {
+        setProduto(prod);
       } else {
-        setErroMsg(`Produto não localizado no banco ${config.nomeBanco || 'ansg'} para: "${termo}"`);
+        setErroMsg(`Produto com código/EAN "${termo}" não encontrado no banco ansg.`);
       }
-    } catch {
-      setErroMsg('Erro ao consultar o produto no banco de dados.');
+    } catch (err: any) {
+      setErroMsg(`Erro ao consultar produto: ${err.message || 'Falha de conexão'}`);
     } finally {
       setCarregando(false);
     }
   };
 
-  const limpar = () => {
-    setCodigoInput('');
-    setProduto(null);
-    setErroMsg(null);
+  const abrirScanner = () => {
+    setCameraAtiva(true);
   };
 
-  const abrirScanner = () => {
-    onAbrirCamera((scannedCode) => {
-      setCodigoInput(scannedCode);
-      consultar(scannedCode);
-    });
+  const handleBarcodeScanned = (code: string) => {
+    setCameraAtiva(false);
+    setCodigoInput(code);
+    setTimeout(() => {
+      consultar(code);
+    }, 200);
   };
 
   const handleQuantidadeChange = (text: string) => {
@@ -107,9 +109,15 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
   };
 
   const abrirModalAuditoria = () => {
-    // Campo vem ZERADO / LIMPO para facilitar a digitação direta pelo operador
     setQtdAuditoria('');
     setModalAuditoria(true);
+  };
+
+  const limparTelaParaProximoProduto = () => {
+    setProduto(null);
+    setCodigoInput('');
+    setErroMsg(null);
+    setQtdAuditoria('');
   };
 
   const confirmarEnvioAuditoria = async () => {
@@ -129,19 +137,42 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       quantidadeInformada: qtd,
       dataHora: new Date().toISOString(),
       usuario: 'OPERADOR',
-      status: 'ENVIADO' as const,
+      status: 'SINCRONIZADO' as const,
     };
 
     try {
       await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
-      Alert.alert('Sucesso', `Quantidade (${formatarQuantidadeAnsg(qtd)}) gravada para o id_prod ${produto.codigo}!`);
-      setModalAuditoria(false);
-      setQtdAuditoria('');
+      
+      // Feedback claro de gravação com sucesso
+      Alert.alert(
+        'Gravado com Sucesso!',
+        `A quantidade (${formatarQuantidadeAnsg(qtd)}) do produto "${produto.descricao}" foi atualizada com sucesso no banco de dados ANSG!`,
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              setModalAuditoria(false);
+              limparTelaParaProximoProduto();
+            },
+          },
+        ]
+      );
     } catch {
-      Alert.alert('Aviso', 'Erro de conexão. Quantidade salva localmente para envio posterior.');
+      Alert.alert(
+        'Aviso',
+        'Erro de conexão com o banco ANSG. O registro foi armazenado localmente para sincronização.',
+        [
+          {
+            text: 'OK',
+            onPress: () => {
+              setModalAuditoria(false);
+              limparTelaParaProximoProduto();
+            },
+          },
+        ]
+      );
       await StorageService.adicionarAuditoria({ ...item, status: 'PENDENTE' });
-      setModalAuditoria(false);
     } finally {
       setEnviandoAuditoria(false);
     }
@@ -153,10 +184,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <Text style={styles.headerTitle}>WDTECH STOCK</Text>
-          <Text style={styles.headerSubtitle}>Consulta & Auditoria de Estoque</Text>
+          <Text style={styles.headerSubtitle}>Consulta Rápida de Estoque</Text>
         </View>
-
-        <TouchableOpacity onPress={onAbrirConfig} style={styles.btnConfigHeader}>
+        <TouchableOpacity style={styles.btnConfig} onPress={onAbrirConfig}>
           <Settings size={22} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
@@ -165,8 +195,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       <TouchableOpacity style={styles.bannerBanco} onPress={onAbrirConfig}>
         <Database size={16} color="#0052cc" />
         <Text style={styles.bannerBancoTexto}>
-          Banco: <Text style={styles.destaque}>{config.nomeBanco || 'ansg'}</Text> | IP:{' '}
-          <Text style={styles.destaque}>{config.servidorIp || 'localhost'}</Text> (Toque para alterar)
+          Conectado ao PostgreSQL: <Text style={styles.bold}>{config.nomeBanco}</Text> | Empresa: {config.empresaId}
         </Text>
       </TouchableOpacity>
 
@@ -176,13 +205,13 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
           <Text style={styles.searchLabel}>Código / Código de Barras / EAN</Text>
           <View style={styles.inputRow}>
             <TextInput
-              style={styles.inputCodigo}
+              style={styles.input}
               value={codigoInput}
               onChangeText={setCodigoInput}
               placeholder="Digite o código ou EAN..."
               placeholderTextColor="#888"
               keyboardType="numeric" // TECLADO DE NÚMEROS AO CLICAR
-              inputMode="numeric"    // Suporte web e mobile para abrir teclado numérico
+              inputMode="numeric"
               onSubmitEditing={() => consultar()}
             />
             <TouchableOpacity style={styles.btnCamera} onPress={abrirScanner}>
@@ -190,69 +219,72 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             </TouchableOpacity>
           </View>
 
-          <View style={styles.actionsRow}>
-            <TouchableOpacity style={styles.btnLimpar} onPress={limpar}>
-              <RotateCcw size={16} color="#5E6C84" />
-              <Text style={styles.btnLimparTexto}>Limpar</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[styles.btnConsultar, carregando && styles.btnDesabilitado]}
-              onPress={() => consultar()}
-              disabled={carregando}
-            >
-              {carregando ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <>
-                  <Search size={18} color="#FFFFFF" />
-                  <Text style={styles.btnConsultarTexto}>Consultar</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-
-          {erroMsg && (
-            <View style={styles.errorBox}>
-              <AlertCircle size={18} color="#DE350B" />
-              <Text style={styles.errorText}>{erroMsg}</Text>
-            </View>
-          )}
+          <TouchableOpacity style={styles.btnConsultar} onPress={() => consultar()}>
+            {carregando ? (
+              <ActivityIndicator color="#FFFFFF" size="small" />
+            ) : (
+              <>
+                <Search size={18} color="#FFFFFF" />
+                <Text style={styles.btnConsultarTexto}>CONSULTAR PRODUTO</Text>
+              </>
+            )}
+          </TouchableOpacity>
         </View>
 
-        {/* Exibição dos Dados do Produto */}
+        {/* Mensagem de Erro */}
+        {erroMsg && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{erroMsg}</Text>
+          </View>
+        )}
+
+        {/* Card do Produto Localizado */}
         {produto && (
-          <View style={styles.produtoCard}>
-            <View style={styles.produtoHeader}>
-              <Barcode size={24} color="#0052cc" />
-              <Text style={styles.produtoCodigo}>CÓDIGO: {produto.codigo}</Text>
+          <View style={styles.productCard}>
+            <View style={styles.cardHeader}>
+              <Package size={20} color="#0747A6" />
+              <Text style={styles.cardHeaderTitle}>Dados do Produto</Text>
             </View>
 
-            <Text style={styles.campoTitulo}>Descrição do Produto</Text>
-            <Text style={styles.produtoDescricao}>{produto.descricao}</Text>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>Código (id_prod):</Text>
+              <Text style={styles.detailValueBold}>{produto.codigo}</Text>
+            </View>
+
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>Descrição:</Text>
+              <Text style={styles.detailValueDesc}>{produto.descricao}</Text>
+            </View>
+
+            {produto.ean ? (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Cód. Barras (EAN):</Text>
+                <Text style={styles.detailValue}>{produto.ean}</Text>
+              </View>
+            ) : null}
+
+            {produto.cdAuxiliar ? (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Cód. Auxiliar:</Text>
+                <Text style={styles.detailValue}>{produto.cdAuxiliar}</Text>
+              </View>
+            ) : null}
+
+            {produto.referencia ? (
+              <View style={styles.detailRow}>
+                <Text style={styles.detailLabel}>Referência:</Text>
+                <Text style={styles.detailValue}>{produto.referencia}</Text>
+              </View>
+            ) : null}
 
             <View style={styles.divider} />
 
-            {/* Códigos Auxiliares */}
-            <View style={styles.grid2Col}>
-              <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Código Auxiliar</Text>
-                <Text style={styles.campoValor}>{produto.cdAuxiliar || '-'}</Text>
-              </View>
-              <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Código Referência</Text>
-                <Text style={styles.campoValor}>{produto.referencia || '-'}</Text>
-              </View>
-            </View>
-
-            <View style={styles.grid2Col}>
-              <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Código EAN</Text>
-                <Text style={styles.campoValor}>{produto.ean || '-'}</Text>
-              </View>
-              <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Estoque no Banco ansg</Text>
-                <Text style={styles.estoqueDestaque}>
+            {/* Saldo de Estoque ANSG formatado */}
+            <View style={styles.estoqueCard}>
+              <Layers size={18} color="#0052cc" />
+              <View style={styles.estoqueInfo}>
+                <Text style={styles.estoqueLabel}>Quantidade em Estoque (ANSG)</Text>
+                <Text style={styles.estoqueValor}>
                   {formatarQuantidadeAnsg(produto.quantidade)} {produto.unidade || 'UN'}
                 </Text>
               </View>
@@ -273,7 +305,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       <Modal
         visible={modalAuditoria}
         animationType="slide"
-        transparent
+        transparent={true}
         onRequestClose={() => setModalAuditoria(false)}
       >
         <View style={styles.modalOverlay}>
@@ -287,7 +319,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
               value={qtdAuditoria}
               onChangeText={handleQuantidadeChange}
               onBlur={handleQuantidadeBlur}
-              keyboardType="decimal-pad" // Teclado numérico com separador decimal
+              keyboardType="decimal-pad"
               inputMode="decimal"
               autoFocus
               placeholder="0,000"
@@ -295,28 +327,40 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
               selectTextOnFocus
             />
 
-            <View style={styles.modalBtns}>
+            <View style={styles.modalAcoes}>
               <TouchableOpacity
-                style={styles.btnModalCancelar}
+                style={styles.btnCancelar}
                 onPress={() => setModalAuditoria(false)}
               >
-                <Text style={styles.btnModalCancelarTexto}>Cancelar</Text>
+                <Text style={styles.btnCancelarTexto}>Cancelar</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
-                style={[styles.btnModalConfirmar, enviandoAuditoria && styles.btnDesabilitado]}
+                style={styles.btnConfirmar}
                 onPress={confirmarEnvioAuditoria}
                 disabled={enviandoAuditoria}
               >
                 {enviandoAuditoria ? (
-                  <ActivityIndicator color="#FFFFFF" />
+                  <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
-                  <Text style={styles.btnModalConfirmarTexto}>Gravar no Banco</Text>
+                  <Text style={styles.btnConfirmarTexto}>Gravar no Banco</Text>
                 )}
               </TouchableOpacity>
             </View>
           </View>
         </View>
+      </Modal>
+
+      {/* Modal do Leitor de Câmera */}
+      <Modal
+        visible={cameraAtiva}
+        animationType="fade"
+        onRequestClose={() => setCameraAtiva(false)}
+      >
+        <UniversalBarcodeScanner
+          onCodeScanned={handleBarcodeScanned}
+          onFechar={() => setCameraAtiva(false)}
+        />
       </Modal>
     </View>
   );
@@ -328,48 +372,49 @@ const styles = StyleSheet.create({
     backgroundColor: '#F4F5F7',
   },
   header: {
-    height: 64,
     backgroundColor: '#0747A6',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    paddingTop: 45,
+    paddingBottom: 15,
     paddingHorizontal: 16,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    elevation: 4,
   },
   headerLeft: {
-    justifyContent: 'center',
+    flex: 1,
   },
   headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 20,
     fontWeight: 'bold',
-    letterSpacing: 0.8,
+    color: '#FFFFFF',
+    letterSpacing: 0.5,
   },
   headerSubtitle: {
+    fontSize: 12,
     color: '#DEEBFF',
-    fontSize: 11,
+    marginTop: 2,
   },
-  btnConfigHeader: {
+  btnConfig: {
     padding: 8,
-    backgroundColor: 'rgba(255,255,255,0.15)',
     borderRadius: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.15)',
   },
   bannerBanco: {
     backgroundColor: '#DEEBFF',
+    paddingVertical: 8,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#B3D4FF',
   },
   bannerBancoTexto: {
-    color: '#0747A6',
     fontSize: 12,
-    fontWeight: '500',
-    flex: 1,
+    color: '#0747A6',
   },
-  destaque: {
+  bold: {
     fontWeight: 'bold',
   },
   content: {
@@ -378,14 +423,10 @@ const styles = StyleSheet.create({
   },
   searchCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 8,
     padding: 16,
-    marginBottom: 16,
+    borderRadius: 12,
     elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 2 },
+    marginBottom: 16,
   },
   searchLabel: {
     fontSize: 13,
@@ -395,53 +436,32 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 10,
     marginBottom: 12,
   },
-  inputCodigo: {
+  input: {
     flex: 1,
-    borderWidth: 1,
+    height: 48,
+    borderWidth: 1.5,
     borderColor: '#DFE1E6',
-    borderRadius: 6,
+    borderRadius: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
     fontSize: 16,
     color: '#172B4D',
     backgroundColor: '#FAFBFC',
   },
   btnCamera: {
-    backgroundColor: '#0747A6',
-    borderRadius: 6,
     width: 48,
+    height: 48,
+    backgroundColor: '#0052cc',
+    borderRadius: 8,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  actionsRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  btnLimpar: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
-    borderRadius: 6,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FAFBFC',
-  },
-  btnLimparTexto: {
-    color: '#5E6C84',
-    fontWeight: '600',
-    fontSize: 14,
   },
   btnConsultar: {
-    flex: 2,
     backgroundColor: '#0052cc',
-    borderRadius: 6,
-    paddingVertical: 12,
+    height: 46,
+    borderRadius: 8,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -451,84 +471,98 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: 'bold',
     fontSize: 14,
-  },
-  btnDesabilitado: {
-    opacity: 0.6,
+    letterSpacing: 0.5,
   },
   errorBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
     backgroundColor: '#FFEBE6',
+    borderColor: '#FFBDAD',
+    borderWidth: 1,
     padding: 12,
-    borderRadius: 6,
-    marginTop: 12,
+    borderRadius: 8,
+    marginBottom: 16,
   },
   errorText: {
-    color: '#DE350B',
+    color: '#BF2600',
     fontSize: 13,
-    fontWeight: '500',
-    flex: 1,
+    textAlign: 'center',
   },
-  produtoCard: {
+  productCard: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 8,
-    padding: 16,
+    padding: 18,
+    borderRadius: 12,
     elevation: 3,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
   },
-  produtoHeader: {
+  cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 8,
+    marginBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EBECF0',
+    paddingBottom: 8,
   },
-  produtoCodigo: {
-    fontSize: 14,
+  cardHeaderTitle: {
+    fontSize: 16,
     fontWeight: 'bold',
     color: '#0747A6',
   },
-  campoTitulo: {
-    fontSize: 12,
-    color: '#6B778C',
-    fontWeight: '600',
-    marginBottom: 4,
+  detailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 8,
   },
-  produtoDescricao: {
-    fontSize: 16,
+  detailLabel: {
+    fontSize: 13,
+    color: '#5E6C84',
+  },
+  detailValueBold: {
+    fontSize: 14,
     fontWeight: 'bold',
     color: '#172B4D',
-    lineHeight: 22,
+  },
+  detailValue: {
+    fontSize: 13,
+    color: '#172B4D',
+  },
+  detailValueDesc: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#172B4D',
+    flex: 1,
+    textAlign: 'right',
+    marginLeft: 12,
   },
   divider: {
     height: 1,
     backgroundColor: '#EBECF0',
-    marginVertical: 14,
+    marginVertical: 12,
   },
-  grid2Col: {
+  estoqueCard: {
     flexDirection: 'row',
-    marginBottom: 12,
+    alignItems: 'center',
+    backgroundColor: '#EAE6FF',
+    padding: 14,
+    borderRadius: 8,
+    gap: 12,
   },
-  col: {
+  estoqueInfo: {
     flex: 1,
   },
-  campoValor: {
-    fontSize: 14,
-    color: '#172B4D',
-    fontWeight: '500',
+  estoqueLabel: {
+    fontSize: 12,
+    color: '#403294',
+    fontWeight: '600',
   },
-  estoqueDestaque: {
-    fontSize: 22,
+  estoqueValor: {
+    fontSize: 18,
     fontWeight: 'bold',
-    color: '#0052cc',
+    color: '#403294',
+    marginTop: 2,
   },
   btnAuditoria: {
     backgroundColor: '#00875A',
-    borderRadius: 6,
-    paddingVertical: 14,
+    height: 48,
+    borderRadius: 8,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -538,7 +572,7 @@ const styles = StyleSheet.create({
   btnAuditoriaTexto: {
     color: '#FFFFFF',
     fontWeight: 'bold',
-    fontSize: 15,
+    fontSize: 14,
   },
   modalOverlay: {
     flex: 1,
@@ -550,62 +584,59 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     padding: 20,
-    elevation: 6,
+    elevation: 5,
   },
   modalTitulo: {
     fontSize: 18,
     fontWeight: 'bold',
     color: '#172B4D',
+    marginBottom: 6,
   },
   modalDesc: {
-    fontSize: 14,
+    fontSize: 13,
     color: '#5E6C84',
-    marginTop: 4,
     marginBottom: 16,
   },
   modalLabel: {
     fontSize: 13,
     fontWeight: '600',
     color: '#172B4D',
-    marginBottom: 8,
+    marginBottom: 6,
   },
   modalInput: {
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: '#0052cc',
     borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    fontSize: 24,
+    height: 48,
+    paddingHorizontal: 12,
+    fontSize: 18,
     fontWeight: 'bold',
-    color: '#0747A6',
-    textAlign: 'center',
-    backgroundColor: '#F4F5F7',
+    color: '#172B4D',
+    backgroundColor: '#FAFBFC',
     marginBottom: 20,
   },
-  modalBtns: {
+  modalAcoes: {
     flexDirection: 'row',
+    justifyContent: 'flex-end',
     gap: 12,
   },
-  btnModalCancelar: {
-    flex: 1,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
+  btnCancelar: {
+    paddingVertical: 10,
+    paddingHorizontal: 16,
     borderRadius: 6,
+    backgroundColor: '#EBECF0',
   },
-  btnModalCancelarTexto: {
-    color: '#5E6C84',
+  btnCancelarTexto: {
+    color: '#42526E',
     fontWeight: '600',
   },
-  btnModalConfirmar: {
-    flex: 2,
-    backgroundColor: '#00875A',
-    paddingVertical: 12,
-    alignItems: 'center',
+  btnConfirmar: {
+    paddingVertical: 10,
+    paddingHorizontal: 20,
     borderRadius: 6,
+    backgroundColor: '#00875A',
   },
-  btnModalConfirmarTexto: {
+  btnConfirmarTexto: {
     color: '#FFFFFF',
     fontWeight: 'bold',
   },

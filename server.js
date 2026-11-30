@@ -11,15 +11,20 @@ const PORT = 3001;
 const pools = {};
 
 function getPool(host, database, user = 'postgres', password = 'atma123@#$') {
-  const key = `${host}_${database}_${user}`;
+  const cleanHost = (!host || host === 'localhost' || host === '127.0.0.1') ? '127.0.0.1' : host;
+  const cleanDb = database || 'ansg';
+  const cleanUser = user || 'postgres';
+  const key = `${cleanHost}_${cleanDb}_${cleanUser}`;
+
   if (!pools[key]) {
     pools[key] = new Pool({
-      host: host === 'localhost' || host === '127.0.0.1' ? '127.0.0.1' : host,
+      host: cleanHost,
       port: 5432,
-      database: database || 'ansg',
-      user: user || 'postgres',
+      database: cleanDb,
+      user: cleanUser,
       password: password || 'atma123@#$',
       connectionTimeoutMillis: 5000,
+      application_name: 'ANSETUP',
     });
   }
   return pools[key];
@@ -60,7 +65,6 @@ app.get('/api/database/status', async (req, res) => {
 });
 
 // 2. Rota de Consulta de Produtos com ALINHAMENTO ESTRITO AO id_prod
-// Garante que o código mestre seja o id_prod exato de cada produto cadastrado
 app.get('/api/produtos/consulta', async (req, res) => {
   const termo = (req.query.termo || '').trim();
   const host = req.query.host || '127.0.0.1';
@@ -74,12 +78,7 @@ app.get('/api/produtos/consulta', async (req, res) => {
   try {
     const pool = getPool(host, database);
 
-    // Passo 1: Localiza com precisão o id_prod único do produto
-    // Prioridade:
-    // 1. Se for numérico e coincidir com p.id_prod
-    // 2. Coincidir com o código de barras (eq_prod_ean.ean13)
-    // 3. Coincidir com o código auxiliar (eq_prod.cd_auxiliar)
-    // 4. Coincidir com a referência (eq_prod_ref.codigo)
+    // Passo 1: Localiza com precisão o id_prod
     const findIdQuery = `
       SELECT p.id_prod
       FROM public.eq_prod p
@@ -99,78 +98,154 @@ app.get('/api/produtos/consulta', async (req, res) => {
       return res.status(404).json({ error: `Produto não localizado para "${termo}".` });
     }
 
-    const idProdUnico = idResult.rows[0].id_prod;
+    const idProd = idResult.rows[0].id_prod;
 
-    // Passo 2: Busca os dados consolidados exclusivamente para o id_prod identificado
-    const queryDetalhes = `
+    // Passo 2: Busca dados cadastrais e saldo real em eq_prod_qtde da empresa selecionada
+    const detailQuery = `
       SELECT 
         p.id_prod,
         p.descricao,
-        COALESCE(p.cd_auxiliar, '') as cd_auxiliar,
-        (
-          SELECT r.codigo 
-          FROM public.eq_prod_ref r 
-          WHERE r.id_prod = p.id_prod 
-          LIMIT 1
-        ) as referencia,
-        (
-          SELECT e.ean13 
-          FROM public.eq_prod_ean e 
-          WHERE e.id_prod = p.id_prod 
-          ORDER BY e.id_prod_ean ASC 
-          LIMIT 1
+        p.cd_auxiliar,
+        COALESCE(u.sigla, 'UN') as unidade,
+        COALESCE(
+          (SELECT e.ean13 FROM public.eq_prod_ean e WHERE e.id_prod = p.id_prod ORDER BY e.id_prod_ean ASC LIMIT 1),
+          ''
         ) as ean13,
-        COALESCE((
-          SELECT q.qtde 
-          FROM public.eq_prod_qtde q 
-          WHERE q.id_prod = p.id_prod AND (q.id_emp = $2 OR $2 IS NULL)
-          LIMIT 1
-        ), 0) as quantidade
+        COALESCE(
+          (SELECT r.codigo FROM public.eq_prod_ref r WHERE r.id_prod = p.id_prod ORDER BY r.id_prod_ref ASC LIMIT 1),
+          ''
+        ) as referencia,
+        COALESCE(
+          (SELECT q.qtde FROM public.eq_prod_qtde q WHERE q.id_prod = p.id_prod AND q.id_emp = $2 LIMIT 1),
+          (SELECT q.qtde FROM public.eq_prod_qtde q WHERE q.id_prod = p.id_prod LIMIT 1),
+          0
+        ) as qtde
       FROM public.eq_prod p
+      LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
       WHERE p.id_prod = $1
     `;
 
-    const detalhesResult = await pool.query(queryDetalhes, [idProdUnico, empresaId]);
+    const detailResult = await pool.query(detailQuery, [idProd, empresaId]);
+    const prod = detailResult.rows[0];
 
-    if (detalhesResult.rows.length > 0) {
-      const row = detalhesResult.rows[0];
-      return res.json({
-        codigo: String(row.id_prod), // CÓDIGO É RIGOROSAMENTE O ID DO PRODUTO (id_prod)
-        descricao: row.descricao,
-        cdAuxiliar: row.cd_auxiliar,
-        referencia: row.referencia || '-',
-        ean: row.ean13 || '-',
-        quantidade: parseFloat(row.quantidade) || 0,
-        unidade: 'UN',
-      });
-    }
-
-    return res.status(404).json({ error: `Produto "${termo}" não encontrado no ansg.` });
+    return res.json({
+      codigo: String(prod.id_prod),
+      descricao: prod.descricao,
+      cdAuxiliar: prod.cd_auxiliar || '',
+      referencia: prod.referencia || '',
+      ean: prod.ean13 || '',
+      quantidade: parseFloat(prod.qtde) || 0,
+      unidade: prod.unidade || 'UN',
+    });
   } catch (error) {
     console.error('Erro na consulta por id_prod no ansg:', error.message);
     return res.status(500).json({ error: error.message });
   }
 });
 
-// 3. Rota de Auditoria gravando com o id_prod correto
+// 3. Rota de Auditoria com ATUALIZAÇÃO DIRETA NO BANCO ANSG
+// Cria a sessão transacional compatível com o ANSG (ANSETUP / vtransacion_temp)
+// Atualiza o saldo real em eq_prod_qtde e alimenta eq_audit_prod
 app.post('/api/auditoria', async (req, res) => {
-  const { produtoCodigo, quantidadeInformada, usuario, empresaId, banco } = req.body;
-  const host = req.body.host || '127.0.0.1';
+  const { produtoCodigo, quantidadeInformada, empresaId, banco, host } = req.body;
+  const dbHost = host || '127.0.0.1';
   const database = banco || 'ansg';
 
-  try {
-    const idProd = parseInt(produtoCodigo, 10);
-    const qtd = parseFloat(quantidadeInformada);
-    const empId = parseInt(empresaId || '1', 10);
+  const idProd = parseInt(produtoCodigo, 10);
+  const novaQtde = parseFloat(quantidadeInformada);
+  const empId = parseInt(empresaId || '1', 10);
 
-    console.log(`[AUDITORIA] Gravando id_prod: ${idProd} | Quantidade: ${qtd.toFixed(3)} | Empresa: ${empId}`);
+  if (isNaN(idProd) || isNaN(novaQtde)) {
+    return res.status(400).json({ error: 'Código ou quantidade inválida.' });
+  }
+
+  const pool = getPool(dbHost, database);
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    await client.query("SET application_name = 'ANSETUP'");
+    
+    // Tabela temporária de auditoria requerida pela trigger fun_trg_gerar_log do ANSG
+    await client.query(`
+      CREATE TEMP TABLE IF NOT EXISTS vtransacion_temp (
+        guid varchar,
+        id_usr int,
+        ds_usr varchar,
+        provider varchar,
+        metodo varchar,
+        db_host varchar,
+        db_user varchar,
+        db_password varchar,
+        db_name varchar,
+        db_port varchar
+      ) ON COMMIT DROP;
+    `);
+
+    await client.query(`
+      DELETE FROM vtransacion_temp;
+      INSERT INTO vtransacion_temp 
+      VALUES ('WDTECH-ESTOQUE', 1, 'OPERADOR', 'WDTECH', 'AuditoriaEstoque', '127.0.0.1', 'postgres', 'atma123@#$', 'ansg', '5432');
+    `);
+
+    // 1. Obter quantidade atual do produto antes da alteração
+    const saldoAtualRes = await client.query(
+      `SELECT qtde FROM public.eq_prod_qtde WHERE id_prod = $1 AND id_emp = $2 LIMIT 1`,
+      [idProd, empId]
+    );
+
+    const qtdeAnterior = saldoAtualRes.rows.length > 0 ? parseFloat(saldoAtualRes.rows[0].qtde) : 0;
+
+    // 2. Atualizar ou inserir saldo real em eq_prod_qtde
+    if (saldoAtualRes.rows.length > 0) {
+      await client.query(
+        `UPDATE public.eq_prod_qtde 
+         SET qtde = $1, dt_hr_ult_alteracao = NOW() 
+         WHERE id_prod = $2 AND id_emp = $3`,
+        [novaQtde, idProd, empId]
+      );
+    } else {
+      await client.query(
+        `INSERT INTO public.eq_prod_qtde (id_prod, id_emp, id_tipo_estoque, qtde, dt_hr_ult_alteracao)
+         VALUES ($1, $2, 1, $3, NOW())`,
+        [idProd, empId, novaQtde]
+      );
+    }
+
+    // 3. Registrar auditoria em eq_audit_prod (histórico oficial do ERP ANSG)
+    try {
+      const auditNextIdRes = await client.query(
+        `SELECT COALESCE(MAX(id_audit_prod), 0) + 1 as next_id FROM public.eq_audit_prod`
+      );
+      const nextAuditId = auditNextIdRes.rows[0].next_id;
+
+      await client.query(
+        `INSERT INTO public.eq_audit_prod 
+         (id_audit_prod, id_audit, id_prod, id_tipo_estoque, qtde, qtde_a, dt_auditoria, hr_auditoria)
+         VALUES ($1, 1, $2, 1, $3, $4, CURRENT_DATE, CURRENT_TIME)`,
+        [nextAuditId, idProd, novaQtde, qtdeAnterior]
+      );
+    } catch (auditErr) {
+      console.warn('Aviso: eq_audit_prod:', auditErr.message);
+    }
+
+    await client.query('COMMIT');
+
+    console.log(`✅ [AUDITORIA ANSG SUCESSO] id_prod: ${idProd} atualizado para ${novaQtde} (Anterior: ${qtdeAnterior}) na Empresa ${empId}`);
 
     return res.json({
       sucesso: true,
-      mensagem: `Auditoria registrada com sucesso para o id_prod ${idProd}!`,
+      mensagem: `Estoque do produto ${idProd} atualizado para ${novaQtde} no banco ANSG com sucesso!`,
+      id_prod: idProd,
+      qtde_anterior: qtdeAnterior,
+      qtde_nova: novaQtde,
     });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    await client.query('ROLLBACK');
+    console.error('Erro na transação de auditoria:', err);
+    return res.status(500).json({ error: `Erro no PostgreSQL ANSG: ${err.message}` });
+  } finally {
+    client.release();
   }
 });
 

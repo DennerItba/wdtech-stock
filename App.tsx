@@ -1,19 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, View, StatusBar, Modal } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { UserSession, ServerConfig } from './src/types';
+import { ServerConfig } from './src/types';
 import { StorageService } from './src/services/storage';
-import { LoginScreen } from './src/screens/LoginScreen';
 import { ConfigScreen } from './src/screens/ConfigScreen';
-import { MainMenuScreen } from './src/screens/MainMenuScreen';
 import { ConsultaRapidaScreen } from './src/screens/ConsultaRapidaScreen';
 import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
 
-type TelaAtual = 'LOGIN' | 'CONFIG' | 'MENU' | 'CONSULTA';
+type TelaAtual = 'CONSULTA' | 'CONFIG';
 
 export default function App() {
-  const [tela, setTela] = useState<TelaAtual>('LOGIN');
-  const [user, setUser] = useState<UserSession | null>(null);
+  // Entra direto na tela de Consulta de Estoque sem pedir login
+  const [tela, setTela] = useState<TelaAtual>('CONSULTA');
   const [config, setConfig] = useState<ServerConfig>({
     servidorIp: 'localhost',
     nomeBanco: 'ansg',
@@ -33,23 +31,6 @@ export default function App() {
   const carregarInicial = async () => {
     const cfg = await StorageService.obterConfig();
     setConfig(cfg);
-
-    const savedUser = await StorageService.obterUsuario();
-    if (savedUser && savedUser.token) {
-      setUser(savedUser);
-      setTela('MENU');
-    }
-  };
-
-  const handleLoginSucesso = (usuarioLogado: UserSession) => {
-    setUser(usuarioLogado);
-    setTela('MENU');
-  };
-
-  const handleLogout = async () => {
-    await StorageService.limparUsuario();
-    setUser(null);
-    setTela('LOGIN');
   };
 
   const abrirScannerCamera = (callback: (code: string) => void) => {
@@ -62,37 +43,21 @@ export default function App() {
       <View style={styles.container}>
         <StatusBar barStyle="light-content" backgroundColor="#0747A6" />
 
-        {tela === 'LOGIN' && (
-          <LoginScreen
-            onLoginSucesso={handleLoginSucesso}
+        {tela === 'CONSULTA' && (
+          <ConsultaRapidaScreen
+            config={config}
             onAbrirConfig={() => setTela('CONFIG')}
+            onAbrirCamera={abrirScannerCamera}
           />
         )}
 
         {tela === 'CONFIG' && (
           <ConfigScreen
-            onVoltar={() => setTela(user ? 'MENU' : 'LOGIN')}
+            onVoltar={() => setTela('CONSULTA')}
             onSalvo={async () => {
               const cfg = await StorageService.obterConfig();
               setConfig(cfg);
             }}
-          />
-        )}
-
-        {tela === 'MENU' && user && (
-          <MainMenuScreen
-            user={user}
-            config={config}
-            onAbrirConsulta={() => setTela('CONSULTA')}
-            onLogout={handleLogout}
-          />
-        )}
-
-        {tela === 'CONSULTA' && user && (
-          <ConsultaRapidaScreen
-            user={user}
-            onVoltar={() => setTela('MENU')}
-            onAbrirCamera={abrirScannerCamera}
           />
         )}
 

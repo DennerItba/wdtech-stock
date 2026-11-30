@@ -10,30 +10,30 @@ import {
   Alert,
   Modal,
 } from 'react-native';
-import { ProdutoEstoque, UserSession } from '../types';
+import { ProdutoEstoque, ServerConfig } from '../types';
 import { ApiService } from '../services/api';
 import { StorageService } from '../services/storage';
 import {
-  ArrowLeft,
+  Settings,
   Search,
   RotateCcw,
   Camera,
   MapPin,
   ClipboardList,
-  CheckCircle2,
   AlertCircle,
   Barcode,
+  Database,
 } from 'lucide-react-native';
 
 interface Props {
-  user: UserSession;
-  onVoltar: () => void;
+  config: ServerConfig;
+  onAbrirConfig: () => void;
   onAbrirCamera: (onScanned: (code: string) => void) => void;
 }
 
 export const ConsultaRapidaScreen: React.FC<Props> = ({
-  user,
-  onVoltar,
+  config,
+  onAbrirConfig,
   onAbrirCamera,
 }) => {
   const [codigoInput, setCodigoInput] = useState('');
@@ -63,10 +63,10 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
         setProduto(res);
         setCodigoInput(res.codigo);
       } else {
-        setErroMsg(`Nenhum produto localizado para o código: "${termo}"`);
+        setErroMsg(`Produto não localizado no banco ${config.nomeBanco || 'ansg'} para: "${termo}"`);
       }
     } catch {
-      setErroMsg('Erro ao consultar o produto no servidor.');
+      setErroMsg('Erro ao consultar o produto no banco de dados.');
     } finally {
       setCarregando(false);
     }
@@ -100,18 +100,18 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       descricao: produto.descricao,
       quantidadeInformada: qtd,
       dataHora: new Date().toISOString(),
-      usuario: user.nome,
+      usuario: 'OPERADOR',
       status: 'ENVIADO' as const,
     };
 
     try {
       await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
-      Alert.alert('Sucesso', `Quantidade (${qtd}) enviada com sucesso para a auditoria!`);
+      Alert.alert('Sucesso', `Quantidade (${qtd}) gravada com sucesso no banco de dados!`);
       setModalAuditoria(false);
       setQtdAuditoria('');
     } catch {
-      Alert.alert('Aviso', 'Erro de rede. A contagem foi salva localmente para envio posterior.');
+      Alert.alert('Aviso', 'Erro de conexão. Quantidade salva localmente para envio posterior.');
       await StorageService.adicionarAuditoria({ ...item, status: 'PENDENTE' });
       setModalAuditoria(false);
     } finally {
@@ -121,16 +121,26 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
 
   return (
     <View style={styles.container}>
-      {/* Header */}
+      {/* Topo / Header principal com atalho direto de Configuração */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={onVoltar} style={styles.headerBtn}>
-          <ArrowLeft size={22} color="#FFFFFF" />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>Consulta Rápida</Text>
-        <TouchableOpacity onPress={limpar} style={styles.headerBtn}>
-          <RotateCcw size={22} color="#FFFFFF" />
+        <View style={styles.headerLeft}>
+          <Text style={styles.headerTitle}>WDTECH STOCK</Text>
+          <Text style={styles.headerSubtitle}>Consulta & Auditoria de Estoque</Text>
+        </View>
+
+        <TouchableOpacity onPress={onAbrirConfig} style={styles.btnConfigHeader}>
+          <Settings size={22} color="#FFFFFF" />
         </TouchableOpacity>
       </View>
+
+      {/* Barra de Status do Banco de Dados Conectado */}
+      <TouchableOpacity style={styles.bannerBanco} onPress={onAbrirConfig}>
+        <Database size={16} color="#0052cc" />
+        <Text style={styles.bannerBancoTexto}>
+          Banco: <Text style={styles.destaque}>{config.nomeBanco || 'ansg'}</Text> | IP:{' '}
+          <Text style={styles.destaque}>{config.servidorIp || 'localhost'}</Text> (Toque para alterar)
+        </Text>
+      </TouchableOpacity>
 
       <ScrollView contentContainerStyle={styles.content}>
         {/* Painel de Busca e Código */}
@@ -153,6 +163,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
 
           <View style={styles.actionsRow}>
             <TouchableOpacity style={styles.btnLimpar} onPress={limpar}>
+              <RotateCcw size={16} color="#5E6C84" />
               <Text style={styles.btnLimparTexto}>Limpar</Text>
             </TouchableOpacity>
 
@@ -185,7 +196,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
           <View style={styles.produtoCard}>
             <View style={styles.produtoHeader}>
               <Barcode size={24} color="#0052cc" />
-              <Text style={styles.produtoCodigo}>CÓD: {produto.codigo}</Text>
+              <Text style={styles.produtoCodigo}>CÓDIGO: {produto.codigo}</Text>
             </View>
 
             <Text style={styles.campoTitulo}>Descrição do Produto</Text>
@@ -211,7 +222,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
                 <Text style={styles.campoValor}>{produto.ean || '-'}</Text>
               </View>
               <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Quantidade Atual</Text>
+                <Text style={styles.campoTitulo}>Estoque Disponível</Text>
                 <Text style={styles.estoqueDestaque}>
                   {produto.quantidade} {produto.unidade || 'UN'}
                 </Text>
@@ -220,7 +231,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
 
             <View style={styles.divider} />
 
-            {/* Localização no Estoque */}
+            {/* Localização Física */}
             <View style={styles.localizacaoCard}>
               <View style={styles.localizacaoHeader}>
                 <MapPin size={18} color="#0052cc" />
@@ -256,7 +267,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
               }}
             >
               <ClipboardList size={20} color="#FFFFFF" />
-              <Text style={styles.btnAuditoriaTexto}>Auditoria de Produto</Text>
+              <Text style={styles.btnAuditoriaTexto}>Auditar Quantidade de Estoque</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -300,7 +311,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
                 {enviandoAuditoria ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.btnModalConfirmarTexto}>Enviar Quantidade</Text>
+                  <Text style={styles.btnModalConfirmarTexto}>Gravar no Banco</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -317,19 +328,48 @@ const styles = StyleSheet.create({
     backgroundColor: '#F4F5F7',
   },
   header: {
-    height: 60,
+    height: 64,
     backgroundColor: '#0747A6',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
   },
-  headerBtn: {
-    padding: 8,
+  headerLeft: {
+    justifyContent: 'center',
   },
   headerTitle: {
     color: '#FFFFFF',
     fontSize: 18,
+    fontWeight: 'bold',
+    letterSpacing: 0.8,
+  },
+  headerSubtitle: {
+    color: '#DEEBFF',
+    fontSize: 11,
+  },
+  btnConfigHeader: {
+    padding: 8,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    borderRadius: 8,
+  },
+  bannerBanco: {
+    backgroundColor: '#DEEBFF',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#B3D4FF',
+  },
+  bannerBancoTexto: {
+    color: '#0747A6',
+    fontSize: 12,
+    fontWeight: '500',
+    flex: 1,
+  },
+  destaque: {
     fontWeight: 'bold',
   },
   content: {
@@ -386,7 +426,10 @@ const styles = StyleSheet.create({
     borderColor: '#DFE1E6',
     borderRadius: 6,
     paddingVertical: 12,
+    flexDirection: 'row',
+    justifyContent: 'center',
     alignItems: 'center',
+    gap: 6,
     backgroundColor: '#FAFBFC',
   },
   btnLimparTexto: {

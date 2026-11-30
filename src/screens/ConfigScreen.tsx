@@ -12,7 +12,7 @@ import {
 import { ServerConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { ApiService } from '../services/api';
-import { ArrowLeft, Save, Database, Building2, CheckCircle2, Zap } from 'lucide-react-native';
+import { ArrowLeft, Check, CheckCircle2, ChevronDown } from 'lucide-react-native';
 
 interface Props {
   onVoltar: () => void;
@@ -20,18 +20,18 @@ interface Props {
 }
 
 export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
-  const [ip, setIp] = useState('localhost');
+  const [ip, setIp] = useState('192.168.x.x');
   const [nomeBanco, setNomeBanco] = useState('ansg');
-  // Porta automática configurada sem precisar digitar
-  const [portaAutomatica] = useState('5432');
+  const [porta, setPorta] = useState('8888');
   const [empresaId, setEmpresaId] = useState('1');
-  const [empresaNome, setEmpresaNome] = useState('01 - MATRIZ WDTECH');
+  const [empresaNome, setEmpresaNome] = useState('1 - AMOR & ARTE PADARIA');
   const [empresasDisponiveis, setEmpresasDisponiveis] = useState<Array<{ id: string; nome: string }>>([
-    { id: '1', nome: '01 - MATRIZ WDTECH' },
-    { id: '2', nome: '02 - FILIAL CENTRO' },
+    { id: '1', nome: '1 - AMOR & ARTE PADARIA' },
+    { id: '2', nome: '2 - AMOR & ARTE' },
   ]);
-  const [testando, setTestando] = useState(false);
-  const [msgStatus, setMsgStatus] = useState<string | null>(null);
+  const [conectando, setConectando] = useState(false);
+  const [conectado, setConectado] = useState(false);
+  const [dropdownAberto, setDropdownAberto] = useState(false);
 
   useEffect(() => {
     carregar();
@@ -39,169 +39,147 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
 
   const carregar = async () => {
     const config = await StorageService.obterConfig();
-    setIp(config.servidorIp || 'localhost');
+    setIp(config.servidorIp || '192.168.1.11');
     setNomeBanco(config.nomeBanco || 'ansg');
+    setPorta(config.porta || '8888');
     setEmpresaId(config.empresaId || '1');
-    setEmpresaNome(config.empresaNome || '01 - MATRIZ WDTECH');
+    setEmpresaNome(config.empresaNome || '1 - AMOR & ARTE PADARIA');
   };
 
-  const testarConexao = async () => {
-    setTestando(true);
-    setMsgStatus(null);
+  const handleConectar = async () => {
+    if (!ip.trim() || ip === '192.168.x.x') {
+      Alert.alert('Atenção', 'Informe o IP do servidor.');
+      return;
+    }
+
+    setConectando(true);
+    setConectado(false);
+
     try {
       const res = await ApiService.testarConexao(ip, nomeBanco);
-      setMsgStatus(res.mensagem);
       if (res.empresas && res.empresas.length > 0) {
         setEmpresasDisponiveis(res.empresas);
-        if (!res.empresas.some((e) => e.id === empresaId)) {
-          setEmpresaId(res.empresas[0].id);
-          setEmpresaNome(res.empresas[0].nome);
-        }
+        setEmpresaId(res.empresas[0].id);
+        setEmpresaNome(res.empresas[0].nome);
       }
+      setConectado(true);
+      setDropdownAberto(true);
     } catch {
-      setMsgStatus('Falha ao tentar conectar ao banco de dados.');
+      Alert.alert('Erro', 'Não foi possível conectar ao servidor e carregar as empresas.');
     } finally {
-      setTestando(false);
+      setConectando(false);
     }
   };
 
   const salvar = async () => {
-    if (!ip.trim()) {
-      Alert.alert('Atenção', 'Informe o endereço IP do servidor de banco de dados.');
-      return;
-    }
-    if (!nomeBanco.trim()) {
-      Alert.alert('Atenção', 'Informe o nome do banco de dados (ex: ansg).');
-      return;
-    }
-
     const config: ServerConfig = {
       servidorIp: ip.trim(),
       nomeBanco: nomeBanco.trim(),
-      porta: portaAutomatica, // Porta automática inteligente (5432)
+      porta: porta.trim() || '8888',
       empresaId,
       empresaNome,
     };
 
     await StorageService.salvarConfig(config);
-    Alert.alert('Sucesso', 'Endereço do banco de dados salvo com sucesso!');
     if (onSalvo) onSalvo();
     onVoltar();
   };
 
   return (
     <View style={styles.container}>
-      {/* Header */}
+      {/* Top Header - Idêntico à imagem original */}
       <View style={styles.header}>
-        <TouchableOpacity onPress={onVoltar} style={styles.headerBtn}>
-          <ArrowLeft size={22} color="#FFFFFF" />
+        <TouchableOpacity onPress={onVoltar} style={styles.headerIconBtn}>
+          <Text style={styles.headerIconText}>✕</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Configuração do Banco</Text>
-        <TouchableOpacity onPress={salvar} style={styles.headerBtn}>
-          <Save size={22} color="#FFFFFF" />
+        <Text style={styles.headerTitle}>Configurações</Text>
+        <TouchableOpacity onPress={salvar} style={styles.headerIconBtn}>
+          <Check size={24} color="#555555" />
         </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
-        <View style={styles.card}>
-          <View style={styles.iconHeader}>
-            <Database size={26} color="#0052cc" />
-            <View>
-              <Text style={styles.cardTitle}>Conexão de Banco de Dados</Text>
-              <Text style={styles.cardSubtitle}>Defina o IP e o nome do banco de dados</Text>
-            </View>
-          </View>
-
-          {/* Endereço IP */}
-          <Text style={styles.label}>Endereço IP do Servidor</Text>
+        {/* Campo Servidor - IP */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Servidor - IP</Text>
           <TextInput
-            style={styles.input}
+            style={styles.fieldInput}
             value={ip}
             onChangeText={setIp}
-            placeholder="Ex: 192.168.1.100 ou localhost"
-            placeholderTextColor="#888"
+            placeholder="192.168.x.x"
+            placeholderTextColor="#888888"
             autoCapitalize="none"
             autoCorrect={false}
           />
+        </View>
 
-          {/* Nome do Banco de Dados */}
-          <Text style={styles.label}>Nome do Banco de Dados</Text>
+        {/* Campo Servidor - Porta */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Servidor - Porta</Text>
           <TextInput
-            style={styles.input}
-            value={nomeBanco}
-            onChangeText={setNomeBanco}
-            placeholder="Ex: ansg"
-            placeholderTextColor="#888"
-            autoCapitalize="none"
-            autoCorrect={false}
+            style={styles.fieldInput}
+            value={porta}
+            onChangeText={setPorta}
+            placeholder="8888"
+            placeholderTextColor="#888888"
+            keyboardType="numeric"
           />
+        </View>
 
-          {/* Porta Automática (Sem necessidade de digitação) */}
-          <View style={styles.portaAutoBox}>
-            <View style={styles.portaAutoHeader}>
-              <Zap size={16} color="#00875A" />
-              <Text style={styles.portaAutoTitulo}>Porta de Comunicação: Automática</Text>
-            </View>
-            <Text style={styles.portaAutoDesc}>
-              A porta é gerenciada automaticamente pelo aplicativo (padrão {portaAutomatica} do PostgreSQL), dispensando configuração manual.
-            </Text>
-          </View>
+        {/* Botão Conectar - Exatamente como na foto */}
+        <TouchableOpacity
+          style={[styles.btnConectar, conectando && styles.btnDesabilitado]}
+          onPress={handleConectar}
+          disabled={conectando}
+        >
+          {conectando ? (
+            <ActivityIndicator color="#444444" />
+          ) : (
+            <Text style={styles.btnConectarTexto}>Conectar</Text>
+          )}
+        </TouchableOpacity>
 
+        {/* Campo Empresa com Dropdown */}
+        <View style={styles.empresaSection}>
+          <Text style={styles.fieldLabel}>Empresa</Text>
           <TouchableOpacity
-            style={[styles.btnSecundario, testando && styles.btnDesabilitado]}
-            onPress={testarConexao}
-            disabled={testando}
+            style={styles.comboEmpresa}
+            onPress={() => setDropdownAberto(!dropdownAberto)}
           >
-            {testando ? (
-              <ActivityIndicator color="#0052cc" />
-            ) : (
-              <Text style={styles.btnSecundarioTexto}>Testar Conexão com o Banco</Text>
-            )}
+            <Text style={styles.comboEmpresaTexto}>{empresaNome}</Text>
+            <ChevronDown size={20} color="#777777" />
           </TouchableOpacity>
 
-          {msgStatus && (
-            <View style={styles.statusBox}>
-              <CheckCircle2 size={16} color="#00875a" />
-              <Text style={styles.statusTexto}>{msgStatus}</Text>
+          {/* Lista de Empresas cadastradas no ansg (cg_emp) */}
+          {dropdownAberto && (
+            <View style={styles.dropdownLista}>
+              {empresasDisponiveis.map((emp) => (
+                <TouchableOpacity
+                  key={emp.id}
+                  style={[
+                    styles.dropdownItem,
+                    empresaId === emp.id && styles.dropdownItemSelecionado,
+                  ]}
+                  onPress={() => {
+                    setEmpresaId(emp.id);
+                    setEmpresaNome(emp.nome);
+                    setDropdownAberto(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.dropdownItemTexto,
+                      empresaId === emp.id && styles.dropdownItemTextoSelecionado,
+                    ]}
+                  >
+                    {emp.nome}
+                  </Text>
+                  {empresaId === emp.id && <CheckCircle2 size={16} color="#0052cc" />}
+                </TouchableOpacity>
+              ))}
             </View>
           )}
         </View>
-
-        {/* Seleção de Empresa */}
-        <View style={styles.card}>
-          <View style={styles.iconHeader}>
-            <Building2 size={26} color="#0052cc" />
-            <Text style={styles.cardTitle}>Empresa / Unidade</Text>
-          </View>
-
-          <Text style={styles.label}>Filial Ativa:</Text>
-          {empresasDisponiveis.map((emp) => (
-            <TouchableOpacity
-              key={emp.id}
-              style={[
-                styles.opcaoEmpresa,
-                empresaId === emp.id && styles.opcaoEmpresaSelecionada,
-              ]}
-              onPress={() => {
-                setEmpresaId(emp.id);
-                setEmpresaNome(emp.nome);
-              }}
-            >
-              <Text
-                style={[
-                  styles.opcaoEmpresaTexto,
-                  empresaId === emp.id && styles.opcaoEmpresaTextoSelecionado,
-                ]}
-              >
-                {emp.nome}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <TouchableOpacity style={styles.btnSalvar} onPress={salvar}>
-          <Text style={styles.btnSalvarTexto}>Salvar Configuração</Text>
-        </TouchableOpacity>
       </ScrollView>
     </View>
   );
@@ -210,156 +188,112 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#F4F5F7',
+    backgroundColor: '#F7F7F7',
   },
   header: {
-    height: 60,
-    backgroundColor: '#0747A6',
+    height: 56,
+    backgroundColor: '#EEEEEE',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#DDDDDD',
   },
-  headerBtn: {
+  headerIconBtn: {
     padding: 8,
   },
+  headerIconText: {
+    fontSize: 20,
+    color: '#555555',
+    fontWeight: '300',
+  },
   headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: 'bold',
+    color: '#222222',
   },
   content: {
-    padding: 16,
-    paddingBottom: 40,
+    paddingHorizontal: 20,
+    paddingTop: 16,
   },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 8,
-    padding: 16,
+  fieldGroup: {
     marginBottom: 16,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    shadowOffset: { width: 0, height: 2 },
+    borderBottomWidth: 1,
+    borderBottomColor: '#DDDDDD',
+    paddingBottom: 8,
   },
-  iconHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 16,
-  },
-  cardTitle: {
-    fontSize: 16,
-    fontWeight: 'bold',
-    color: '#172B4D',
-  },
-  cardSubtitle: {
-    fontSize: 12,
-    color: '#6B778C',
-    marginTop: 2,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#5E6C84',
-    marginBottom: 6,
-  },
-  input: {
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
-    borderRadius: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 15,
-    color: '#172B4D',
-    marginBottom: 14,
-    backgroundColor: '#FAFBFC',
-  },
-  portaAutoBox: {
-    backgroundColor: '#E3FCEF',
-    borderWidth: 1,
-    borderColor: '#ABF5D1',
-    borderRadius: 6,
-    padding: 12,
-    marginBottom: 14,
-  },
-  portaAutoHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  fieldLabel: {
+    fontSize: 14,
+    color: '#333333',
     marginBottom: 4,
   },
-  portaAutoTitulo: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#006644',
+  fieldInput: {
+    fontSize: 16,
+    color: '#222222',
+    paddingVertical: 4,
   },
-  portaAutoDesc: {
-    fontSize: 12,
-    color: '#006644',
-    lineHeight: 16,
-  },
-  btnSecundario: {
-    borderWidth: 1,
-    borderColor: '#0052cc',
-    borderRadius: 6,
+  btnConectar: {
+    backgroundColor: '#E0E0E0',
     paddingVertical: 12,
     alignItems: 'center',
-    marginTop: 4,
+    borderRadius: 4,
+    marginTop: 8,
+    marginBottom: 24,
   },
-  btnSecundarioTexto: {
-    color: '#0052cc',
-    fontWeight: '600',
-    fontSize: 14,
+  btnConectarTexto: {
+    color: '#333333',
+    fontSize: 15,
+    fontWeight: '500',
   },
   btnDesabilitado: {
     opacity: 0.6,
   },
-  statusBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E3FCEF',
-    padding: 10,
-    borderRadius: 6,
-    marginTop: 12,
-  },
-  statusTexto: {
-    color: '#006644',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  opcaoEmpresa: {
-    padding: 14,
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
-    borderRadius: 6,
-    marginBottom: 8,
-    backgroundColor: '#FAFBFC',
-  },
-  opcaoEmpresaSelecionada: {
-    borderColor: '#0052cc',
-    backgroundColor: '#DEEBFF',
-  },
-  opcaoEmpresaTexto: {
-    color: '#172B4D',
-    fontSize: 14,
-  },
-  opcaoEmpresaTextoSelecionado: {
-    color: '#0747A6',
-    fontWeight: 'bold',
-  },
-  btnSalvar: {
-    backgroundColor: '#0052cc',
-    borderRadius: 6,
-    paddingVertical: 14,
-    alignItems: 'center',
+  empresaSection: {
     marginTop: 8,
   },
-  btnSalvarTexto: {
-    color: '#FFFFFF',
-    fontWeight: 'bold',
+  comboEmpresa: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#DDDDDD',
+  },
+  comboEmpresaTexto: {
     fontSize: 16,
+    color: '#222222',
+  },
+  dropdownLista: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 6,
+    marginTop: 8,
+    borderWidth: 1,
+    borderColor: '#DDDDDD',
+    elevation: 3,
+    shadowColor: '#000',
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  dropdownItem: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#EEEEEE',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  dropdownItemSelecionado: {
+    backgroundColor: '#EBF3FC',
+  },
+  dropdownItemTexto: {
+    fontSize: 15,
+    color: '#333333',
+  },
+  dropdownItemTextoSelecionado: {
+    color: '#0052cc',
+    fontWeight: 'bold',
   },
 });

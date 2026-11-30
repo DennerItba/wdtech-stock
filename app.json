@@ -1,17 +1,17 @@
 {
   "expo": {
-    "name": "Nereus Estoque",
-    "slug": "nereus-estoque-app",
+    "name": "WDTECH Stock",
+    "slug": "wdtech-stock",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.embarcadero.NereusEstoque"
+      "bundleIdentifier": "com.wdtech.stock"
     },
     "android": {
-      "package": "com.embarcadero.NereusEstoque",
+      "package": "com.wdtech.stock",
       "permissions": [
         "CAMERA",
         "INTERNET"
@@ -28,7 +28,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permitir que o Nereus Estoque use a câmera para ler códigos de barras."
+          "cameraPermission": "Permitir que o WDTECH Stock use a câmera para ler códigos de barras."
         }
       ]
     ]

@@ -23,9 +23,9 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
   const [ip, setIp] = useState('localhost');
   const [porta, setPorta] = useState('8888');
   const [empresaId, setEmpresaId] = useState('1');
-  const [empresaNome, setEmpresaNome] = useState('01 - MATRIZ NEREUS');
+  const [empresaNome, setEmpresaNome] = useState('01 - MATRIZ WDTECH');
   const [empresasDisponiveis, setEmpresasDisponiveis] = useState<Array<{ id: string; nome: string }>>([
-    { id: '1', nome: '01 - MATRIZ NEREUS' },
+    { id: '1', nome: '01 - MATRIZ WDTECH' },
     { id: '2', nome: '02 - FILIAL CENTRO' },
   ]);
   const [testando, setTestando] = useState(false);

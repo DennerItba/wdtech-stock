@@ -48,7 +48,7 @@ export const MainMenuScreen: React.FC<Props> = ({
       {/* Identificação da Empresa conectada */}
       <View style={styles.empresaBanner}>
         <Building size={16} color="#0052cc" />
-        <Text style={styles.empresaNome}>{config.empresaNome || '01 - MATRIZ NEREUS'}</Text>
+        <Text style={styles.empresaNome}>{config.empresaNome || '01 - MATRIZ WDTECH'}</Text>
       </View>
 
       {/* Conteúdo / Módulos do Menu */}

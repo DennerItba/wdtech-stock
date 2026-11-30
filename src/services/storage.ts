@@ -2,10 +2,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ServerConfig, UserSession, ProdutoEstoque, ItemAuditoria } from '../types';
 
 const STORAGE_KEYS = {
-  CONFIG: '@nereus:config',
-  USER: '@nereus:user',
-  AUDITORIA: '@nereus:auditoria',
-  CACHE_PRODUTOS: '@nereus:produtos_cache',
+  CONFIG: '@wdtech:config',
+  USER: '@wdtech:user',
+  AUDITORIA: '@wdtech:auditoria',
+  CACHE_PRODUTOS: '@wdtech:produtos_cache',
 };
 
 export const StorageService = {

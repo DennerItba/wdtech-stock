@@ -1,11 +1,11 @@
-# Nereus Estoque - App Multiplataforma (iOS, Android, PWA)
+# WDTECH Stock - App Multiplataforma (iOS, Android, PWA)
 
-Projeto recriado a partir da engenharia reversa do APK original `NereusEstoque (1).apk`.
+Aplicativo moderno de controle, consulta e auditoria de estoque para iOS, Android e Web/PWA.
 
 ---
 
 ## 📱 Tecnologias Utilizadas
-- **React Native / Expo SDK 58**: Padrão moderno da indústria para compilação unificada.
+- **React Native / Expo SDK 58**: Padrão moderno para compilação unificada.
 - **Suporte Multiplataforma**:
   - **Android**: APK / AAB instalável em smartphones e coletores de dados (Zebra, Honeywell, Datalogic, etc.).
   - **iOS**: Aplicativo nativo para iPhone / iPad.
@@ -67,7 +67,7 @@ npx expo start --ios
   ```bash
   npx expo export --platform web
   ```
-  Os arquivos estáticos ficam em `nereus-estoque-app/dist`.
+  Os arquivos estáticos ficam em `dist`.
 - **APK para Android (via EAS Build)**:
   ```bash
   npx eas-cli build -p android --profile preview

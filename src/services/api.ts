@@ -80,7 +80,7 @@ export const ApiService = {
       sucesso: true,
       mensagem: 'Modo Offline / Servidor padrão configurado',
       empresas: [
-        { id: '1', nome: '01 - MATRIZ NEREUS' },
+        { id: '1', nome: '01 - MATRIZ WDTECH' },
         { id: '2', nome: '02 - FILIAL CENTRO' },
       ],
     };

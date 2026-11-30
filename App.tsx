@@ -18,7 +18,7 @@ export default function App() {
     servidorIp: 'localhost',
     servidorPorta: '8888',
     empresaId: '1',
-    empresaNome: '01 - MATRIZ NEREUS',
+    empresaNome: '01 - MATRIZ WDTECH',
   });
 
   // Scanner de Câmera

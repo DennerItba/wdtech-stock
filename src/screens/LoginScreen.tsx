@@ -76,8 +76,8 @@ export const LoginScreen: React.FC<Props> = ({ onLoginSucesso, onAbrirConfig }) 
           <View style={styles.logoBadge}>
             <Box size={42} color="#FFFFFF" />
           </View>
-          <Text style={styles.appName}>NEREUS ESTOQUE</Text>
-          <Text style={styles.appSubtitle}>Controle & Auditoria de Materiais</Text>
+          <Text style={styles.appName}>WDTECH STOCK</Text>
+          <Text style={styles.appSubtitle}>Controle & Auditoria de Estoque</Text>
         </View>
       </View>
 

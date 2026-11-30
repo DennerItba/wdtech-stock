@@ -7,6 +7,8 @@
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/pg": "^8.23.1",
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "cors": "^2.8.6",
     "expo": "~58.1.0",
     "expo-barcode-scanner": "^13.0.1",

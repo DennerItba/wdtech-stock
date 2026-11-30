@@ -5,7 +5,7 @@ import { ServerConfig } from './src/types';
 import { StorageService } from './src/services/storage';
 import { ConfigScreen } from './src/screens/ConfigScreen';
 import { ConsultaRapidaScreen } from './src/screens/ConsultaRapidaScreen';
-import { BarcodeScannerModal } from './src/components/BarcodeScannerModal';
+import { UniversalBarcodeScanner } from './src/components/UniversalBarcodeScanner';
 
 type TelaAtual = 'CONSULTA' | 'CONFIG';
 
@@ -61,13 +61,13 @@ export default function App() {
           />
         )}
 
-        {/* Modal de Scanner de Código de Barras */}
+        {/* Modal de Scanner de Código de Barras Universal (iOS Safari, Android e Nativo) */}
         <Modal
           visible={scannerAberto}
           animationType="fade"
           onRequestClose={() => setScannerAberto(false)}
         >
-          <BarcodeScannerModal
+          <UniversalBarcodeScanner
             onCodeScanned={(code) => {
               if (onScanCallback) onScanCallback(code);
             }}

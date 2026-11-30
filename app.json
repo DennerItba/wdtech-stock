@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Nereus Estoque",
+    "slug": "nereus-estoque-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.embarcadero.NereusEstoque"
+    },
+    "android": {
+      "package": "com.embarcadero.NereusEstoque",
+      "permissions": [
+        "CAMERA",
+        "INTERNET"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#0747A6",
+        "foregroundImage": "./assets/android-icon-foreground.png"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permitir que o Nereus Estoque use a câmera para ler códigos de barras."
+        }
+      ]
+    ]
+  }
+}

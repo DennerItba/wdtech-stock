@@ -18,7 +18,6 @@ import {
   Search,
   RotateCcw,
   Camera,
-  MapPin,
   ClipboardList,
   AlertCircle,
   Barcode,
@@ -191,7 +190,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
           )}
         </View>
 
-        {/* Exibição dos Dados do Produto */}
+        {/* Exibição dos Dados do Produto (Sem Localização Física) */}
         {produto && (
           <View style={styles.produtoCard}>
             <View style={styles.produtoHeader}>
@@ -230,33 +229,6 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             </View>
 
             <View style={styles.divider} />
-
-            {/* Localização Física */}
-            <View style={styles.localizacaoCard}>
-              <View style={styles.localizacaoHeader}>
-                <MapPin size={18} color="#0052cc" />
-                <Text style={styles.localizacaoTitulo}>Localização Física no Estoque</Text>
-              </View>
-
-              <View style={styles.localizacaoGrid}>
-                <View style={styles.locItem}>
-                  <Text style={styles.locLabel}>Rua</Text>
-                  <Text style={styles.locValor}>{produto.localizacao.rua}</Text>
-                </View>
-                <View style={styles.locItem}>
-                  <Text style={styles.locLabel}>Módulo</Text>
-                  <Text style={styles.locValor}>{produto.localizacao.modulo}</Text>
-                </View>
-                <View style={styles.locItem}>
-                  <Text style={styles.locLabel}>Nível</Text>
-                  <Text style={styles.locValor}>{produto.localizacao.nivel}</Text>
-                </View>
-                <View style={styles.locItem}>
-                  <Text style={styles.locLabel}>Vão</Text>
-                  <Text style={styles.locValor}>{produto.localizacao.vao}</Text>
-                </View>
-              </View>
-            </View>
 
             {/* Botão de Auditoria */}
             <TouchableOpacity
@@ -521,50 +493,9 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   estoqueDestaque: {
-    fontSize: 18,
+    fontSize: 22,
     fontWeight: 'bold',
     color: '#0052cc',
-  },
-  localizacaoCard: {
-    backgroundColor: '#F4F5F7',
-    borderRadius: 6,
-    padding: 12,
-    marginBottom: 16,
-  },
-  localizacaoHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 10,
-  },
-  localizacaoTitulo: {
-    fontSize: 13,
-    fontWeight: 'bold',
-    color: '#172B4D',
-  },
-  localizacaoGrid: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  locItem: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    padding: 8,
-    borderRadius: 4,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
-  },
-  locLabel: {
-    fontSize: 11,
-    color: '#6B778C',
-    fontWeight: '500',
-  },
-  locValor: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#0747A6',
-    marginTop: 2,
   },
   btnAuditoria: {
     backgroundColor: '#00875A',
@@ -574,6 +505,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: 8,
+    marginTop: 6,
   },
   btnAuditoriaTexto: {
     color: '#FFFFFF',

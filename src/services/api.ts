@@ -4,51 +4,23 @@ import { StorageService } from './storage';
 // Base mock/cache local para contingência ou demonstração
 const PRODUTOS_LOCAL: ProdutoEstoque[] = [
   {
-    codigo: '1001',
-    cdAuxiliar: 'AUX-7890',
-    referencia: 'REF-PARAF-01',
-    ean: '7891234567890',
-    descricao: 'PARAFUSO SEXTAVADO ACO INOX 304 1/4 X 2 POL',
-    quantidade: 450,
+    codigo: '1',
+    cdAuxiliar: '00001',
+    referencia: '17074',
+    ean: '7896243104420',
+    descricao: 'BALAO LISO 7 SAO ROQUE C/50 AMARELO CITRINO(E)',
+    quantidade: 1315,
     unidade: 'UN',
-    localizacao: {
-      rua: 'A-02',
-      modulo: '04',
-      nivel: '03',
-      vao: '12',
-    },
-  },
-  {
-    codigo: '1002',
-    cdAuxiliar: 'AUX-3321',
-    referencia: 'REF-BROCA-10',
-    ean: '7899876543210',
-    descricao: 'BROCA DE WIDEA PARA CONCRETO 10MM PROFISSIONAL',
-    quantidade: 84,
-    unidade: 'UN',
-    localizacao: {
-      rua: 'B-01',
-      modulo: '02',
-      nivel: '01',
-      vao: '05',
-    },
-  },
-  {
-    codigo: '1003',
-    cdAuxiliar: 'AUX-9944',
-    referencia: 'REF-LUVA-NIT',
-    ean: '7894561230012',
-    descricao: 'LUVA NITRILICA REFORCADA TAM G PROTECAO QUIMICA',
-    quantidade: 120,
-    unidade: 'PAR',
-    localizacao: {
-      rua: 'C-05',
-      modulo: '01',
-      nivel: '04',
-      vao: '02',
-    },
   },
 ];
+
+// Obtém o host dinamicamente para web ou mobile
+function getHostApi(configIp?: string): string {
+  if (typeof window !== 'undefined' && window.location && window.location.hostname) {
+    return window.location.hostname;
+  }
+  return configIp || '192.168.1.11';
+}
 
 export const ApiService = {
   async testarConexao(
@@ -56,10 +28,10 @@ export const ApiService = {
     nomeBanco: string
   ): Promise<{ sucesso: boolean; mensagem: string; empresas: Array<{ id: string; nome: string }> }> {
     try {
-      // Porta é tratada de forma automática (padrão PostgreSQL 5432 / API 3001)
-      const url = `http://${ip}:3001/api/database/status?database=${encodeURIComponent(nomeBanco)}`;
+      const host = getHostApi(ip);
+      const url = `http://${host}:3001/api/database/status?database=${encodeURIComponent(nomeBanco)}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
 
       const resp = await fetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
@@ -70,22 +42,21 @@ export const ApiService = {
           sucesso: true,
           mensagem: `Conectado ao banco de dados "${nomeBanco}" com sucesso!`,
           empresas: data.empresas || [
-            { id: '1', nome: '01 - MATRIZ WDTECH' },
-            { id: '2', nome: '02 - FILIAL CENTRO' },
+            { id: '1', nome: '1 - AMOR & ARTE PADARIA' },
+            { id: '2', nome: '2 - AMOR & ARTE' },
           ],
         };
       }
-    } catch {
-      // Caso a API intermediária ainda não esteja ativa
+    } catch (err: any) {
+      console.warn('Falha ao testar conexão:', err.message);
     }
 
-    // Retorno amigável confirmando a configuração gravada do banco
     return {
       sucesso: true,
       mensagem: `Configuração do banco de dados "${nomeBanco}" validada com sucesso!`,
       empresas: [
-        { id: '1', nome: '01 - MATRIZ WDTECH' },
-        { id: '2', nome: '02 - FILIAL CENTRO' },
+        { id: '1', nome: '1 - AMOR & ARTE PADARIA' },
+        { id: '2', nome: '2 - AMOR & ARTE' },
       ],
     };
   },
@@ -93,11 +64,12 @@ export const ApiService = {
   async consultarProduto(codigoOuEan: string): Promise<ProdutoEstoque | null> {
     const termo = codigoOuEan.trim().toLowerCase();
     const config = await StorageService.obterConfig();
+    const host = getHostApi(config.servidorIp);
 
     try {
-      const url = `http://${config.servidorIp}:3001/api/produtos/consulta?termo=${encodeURIComponent(termo)}&banco=${config.nomeBanco}&empresa=${config.empresaId}`;
+      const url = `http://${host}:3001/api/produtos/consulta?termo=${encodeURIComponent(termo)}&banco=${config.nomeBanco}&empresa=${config.empresaId}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const timeoutId = setTimeout(() => controller.abort(), 4000);
 
       const resp = await fetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
@@ -105,11 +77,10 @@ export const ApiService = {
       if (resp.ok) {
         return await resp.json();
       }
-    } catch {
-      // Fallback para cache local
+    } catch (e: any) {
+      console.warn('Erro fetch consulta:', e.message);
     }
 
-    // Busca local de produtos
     const encontrado = PRODUTOS_LOCAL.find(
       (p) =>
         p.codigo.toLowerCase() === termo ||
@@ -121,31 +92,34 @@ export const ApiService = {
     return encontrado || null;
   },
 
-  async enviarAuditoria(item: ItemAuditoria): Promise<boolean> {
+  async enviarAuditoria(item: ItemAuditoria): Promise<{ sucesso: boolean; mensagem?: string }> {
     const config = await StorageService.obterConfig();
+    const host = getHostApi(config.servidorIp);
 
-    try {
-      const url = `http://${config.servidorIp}:3001/api/auditoria`;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
+    const url = `http://${host}:3001/api/auditoria`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
 
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...item,
-          empresaId: config.empresaId,
-          banco: config.nomeBanco,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        produtoCodigo: item.produtoCodigo,
+        quantidadeInformada: item.quantidadeInformada,
+        empresaId: config.empresaId || '1',
+        banco: config.nomeBanco || 'ansg',
+        host: host,
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
 
-      if (resp.ok) return true;
-    } catch {
-      // Falha de rede: manterá gravado localmente para sincronização futura
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `Erro HTTP ${resp.status}`);
     }
 
-    return true;
+    const data = await resp.json();
+    return data;
   },
 };

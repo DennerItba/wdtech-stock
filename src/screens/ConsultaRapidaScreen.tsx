@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Modal,
   Alert,
+  Platform,
 } from 'react-native';
 import {
   Camera,
@@ -20,7 +21,6 @@ import {
   X,
   Package,
   Layers,
-  Building,
 } from 'lucide-react-native';
 import { ProdutoEstoque, ConfiguracaoServidor } from '../types';
 import { ApiService } from '../services/api';
@@ -31,7 +31,7 @@ interface Props {
   onAbrirConfig: () => void;
 }
 
-// Formatação idêntica ao domínio dm_qtde do ANSG (3 casas decimais com separador de milhar)
+// Formatação idêntica ao domínio dm_qtde do ANSG (3 casas decimais)
 function formatarQuantidadeAnsg(val: number | string): string {
   if (val === undefined || val === null || val === '') return '0,000';
   const num = typeof val === 'string' ? parseFloat(val.replace(/\./g, '').replace(',', '.')) : val;
@@ -56,15 +56,30 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [produto, setProduto] = useState<ProdutoEstoque | null>(null);
   const [erroMsg, setErroMsg] = useState<string | null>(null);
 
-  // Modal de Auditoria - Inicia zerado para facilitar a digitação direta
+  // Modal de Auditoria
   const [modalAuditoria, setModalAuditoria] = useState(false);
   const [qtdAuditoria, setQtdAuditoria] = useState('');
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
+  // Modal de Feedback de Sucesso (funciona 100% na Web, iOS e Android)
+  const [modalSucesso, setModalSucesso] = useState(false);
+  const [msgSucesso, setMsgSucesso] = useState('');
+
+  useEffect(() => {
+    StorageService.obterConfig().then((cfg) => {
+      setConfig({
+        servidorIp: cfg.servidorIp || '192.168.1.11',
+        servidorPorta: cfg.porta || '5432',
+        empresaId: cfg.empresaId || '1',
+        nomeBanco: cfg.nomeBanco || 'ansg',
+      });
+    });
+  }, []);
+
   const consultar = async (termoParaConsultar?: string) => {
     const termo = (termoParaConsultar ?? codigoInput).trim();
     if (!termo) {
-      Alert.alert('Atenção', 'Informe um código ou realize o escaneamento.');
+      alert('Informe um código ou realize o escaneamento.');
       return;
     }
 
@@ -118,6 +133,8 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     setCodigoInput('');
     setErroMsg(null);
     setQtdAuditoria('');
+    setModalAuditoria(false);
+    setModalSucesso(false);
   };
 
   const confirmarEnvioAuditoria = async () => {
@@ -125,7 +142,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     const cleanNum = qtdAuditoria ? qtdAuditoria.replace(/\./g, '').replace(',', '.') : '0';
     const qtd = parseFloat(cleanNum);
     if (isNaN(qtd) || qtd < 0) {
-      Alert.alert('Atenção', 'Informe uma quantidade válida para a auditoria.');
+      alert('Informe uma quantidade válida para a auditoria.');
       return;
     }
 
@@ -141,38 +158,15 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     };
 
     try {
-      await ApiService.enviarAuditoria(item);
+      const resultado = await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
       
-      // Feedback claro de gravação com sucesso
-      Alert.alert(
-        'Gravado com Sucesso!',
-        `A quantidade (${formatarQuantidadeAnsg(qtd)}) do produto "${produto.descricao}" foi atualizada com sucesso no banco de dados ANSG!`,
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setModalAuditoria(false);
-              limparTelaParaProximoProduto();
-            },
-          },
-        ]
-      );
-    } catch {
-      Alert.alert(
-        'Aviso',
-        'Erro de conexão com o banco ANSG. O registro foi armazenado localmente para sincronização.',
-        [
-          {
-            text: 'OK',
-            onPress: () => {
-              setModalAuditoria(false);
-              limparTelaParaProximoProduto();
-            },
-          },
-        ]
-      );
-      await StorageService.adicionarAuditoria({ ...item, status: 'PENDENTE' });
+      // Fecha modal de digitação e abre confirmação garantida
+      setModalAuditoria(false);
+      setMsgSucesso(`Quantidade (${formatarQuantidadeAnsg(qtd)}) do produto "${produto.descricao}" atualizada com sucesso no banco de dados ANSG!`);
+      setModalSucesso(true);
+    } catch (err: any) {
+      alert(`Erro ao atualizar banco ANSG: ${err.message || 'Falha de comunicação'}`);
     } finally {
       setEnviandoAuditoria(false);
     }
@@ -210,7 +204,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
               onChangeText={setCodigoInput}
               placeholder="Digite o código ou EAN..."
               placeholderTextColor="#888"
-              keyboardType="numeric" // TECLADO DE NÚMEROS AO CLICAR
+              keyboardType="numeric"
               inputMode="numeric"
               onSubmitEditing={() => consultar()}
             />
@@ -301,7 +295,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         )}
       </ScrollView>
 
-      {/* Modal de Auditoria - Campo zerado e teclado numérico */}
+      {/* Modal de Auditoria - Digitação da Quantidade */}
       <Modal
         visible={modalAuditoria}
         animationType="slide"
@@ -347,6 +341,29 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
                 )}
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Sucesso - Limpeza para o Próximo Produto */}
+      <Modal
+        visible={modalSucesso}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={limparTelaParaProximoProduto}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSucessoContent}>
+            <CheckCircle2 size={52} color="#00875A" style={{ marginBottom: 12 }} />
+            <Text style={styles.modalSucessoTitulo}>Atualizado com Sucesso!</Text>
+            <Text style={styles.modalSucessoTexto}>{msgSucesso}</Text>
+
+            <TouchableOpacity
+              style={styles.btnProximoProduto}
+              onPress={limparTelaParaProximoProduto}
+            >
+              <Text style={styles.btnProximoProdutoTexto}>Próximo Produto</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -639,5 +656,39 @@ const styles = StyleSheet.create({
   btnConfirmarTexto: {
     color: '#FFFFFF',
     fontWeight: 'bold',
+  },
+  modalSucessoContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    alignItems: 'center',
+    elevation: 6,
+    marginHorizontal: 10,
+  },
+  modalSucessoTitulo: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#00875A',
+    marginBottom: 8,
+  },
+  modalSucessoTexto: {
+    fontSize: 14,
+    color: '#172B4D',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 20,
+  },
+  btnProximoProduto: {
+    backgroundColor: '#00875A',
+    paddingVertical: 12,
+    paddingHorizontal: 32,
+    borderRadius: 8,
+    width: '100%',
+    alignItems: 'center',
+  },
+  btnProximoProdutoTexto: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 15,
   },
 });

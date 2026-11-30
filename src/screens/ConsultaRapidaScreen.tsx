@@ -30,6 +30,18 @@ interface Props {
   onAbrirCamera: (onScanned: (code: string) => void) => void;
 }
 
+// Formatação oficial do domínio dm_qtde do ansg (Float com 3 casas decimais, padrão brasileiro: 1.311,000)
+export const formatarQuantidadeAnsg = (valor: number | string): string => {
+  if (typeof valor === 'string') {
+    valor = parseFloat(valor.replace(/\./g, '').replace(',', '.'));
+  }
+  if (isNaN(valor)) return '0,000';
+  return valor.toLocaleString('pt-BR', {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+  });
+};
+
 export const ConsultaRapidaScreen: React.FC<Props> = ({
   config,
   onAbrirConfig,
@@ -42,7 +54,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
 
   // Modal de Auditoria
   const [modalAuditoria, setModalAuditoria] = useState(false);
-  const [qtdAuditoria, setQtdAuditoria] = useState('');
+  const [qtdAuditoria, setQtdAuditoria] = useState('0,000');
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
   const consultar = async (termoParaConsultar?: string) => {
@@ -84,9 +96,21 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     });
   };
 
+  // Tratar entrada da quantidade contada mantendo a formatação decimal dm_qtde
+  const handleQuantidadeChange = (text: string) => {
+    // Permite digitação com vírgula ou ponto
+    setQtdAuditoria(text);
+  };
+
+  const handleQuantidadeBlur = () => {
+    // Ao sair do campo, ajusta para as 3 casas decimais do ansg (ex: 10 -> 10,000)
+    setQtdAuditoria(formatarQuantidadeAnsg(qtdAuditoria));
+  };
+
   const confirmarEnvioAuditoria = async () => {
     if (!produto) return;
-    const qtd = parseFloat(qtdAuditoria.replace(',', '.'));
+    const cleanNum = qtdAuditoria.replace(/\./g, '').replace(',', '.');
+    const qtd = parseFloat(cleanNum);
     if (isNaN(qtd) || qtd < 0) {
       Alert.alert('Atenção', 'Informe uma quantidade válida para a auditoria.');
       return;
@@ -106,9 +130,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     try {
       await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
-      Alert.alert('Sucesso', `Quantidade (${qtd}) gravada com sucesso no banco de dados!`);
+      Alert.alert('Sucesso', `Quantidade (${formatarQuantidadeAnsg(qtd)}) gravada com sucesso no banco ansg!`);
       setModalAuditoria(false);
-      setQtdAuditoria('');
+      setQtdAuditoria('0,000');
     } catch {
       Alert.alert('Aviso', 'Erro de conexão. Quantidade salva localmente para envio posterior.');
       await StorageService.adicionarAuditoria({ ...item, status: 'PENDENTE' });
@@ -190,7 +214,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
           )}
         </View>
 
-        {/* Exibição dos Dados do Produto (Sem Localização Física) */}
+        {/* Exibição dos Dados do Produto */}
         {produto && (
           <View style={styles.produtoCard}>
             <View style={styles.produtoHeader}>
@@ -221,9 +245,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
                 <Text style={styles.campoValor}>{produto.ean || '-'}</Text>
               </View>
               <View style={styles.col}>
-                <Text style={styles.campoTitulo}>Estoque Disponível</Text>
+                <Text style={styles.campoTitulo}>Estoque no Banco ansg</Text>
                 <Text style={styles.estoqueDestaque}>
-                  {produto.quantidade} {produto.unidade || 'UN'}
+                  {formatarQuantidadeAnsg(produto.quantidade)} {produto.unidade || 'UN'}
                 </Text>
               </View>
             </View>
@@ -234,7 +258,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             <TouchableOpacity
               style={styles.btnAuditoria}
               onPress={() => {
-                setQtdAuditoria(produto.quantidade.toString());
+                setQtdAuditoria(formatarQuantidadeAnsg(produto.quantidade));
                 setModalAuditoria(true);
               }}
             >
@@ -245,7 +269,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
         )}
       </ScrollView>
 
-      {/* Modal de Auditoria */}
+      {/* Modal de Auditoria com Formatação idêntica ao ansg (DecimalDigits: 3, ValueType: Float) */}
       <Modal
         visible={modalAuditoria}
         animationType="slide"
@@ -257,14 +281,16 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             <Text style={styles.modalTitulo}>Auditoria de Produto</Text>
             <Text style={styles.modalDesc}>{produto?.descricao}</Text>
 
-            <Text style={styles.modalLabel}>Quantidade contada fisicamente:</Text>
+            <Text style={styles.modalLabel}>Quantidade contada fisicamente (dm_qtde):</Text>
             <TextInput
               style={styles.modalInput}
               value={qtdAuditoria}
-              onChangeText={setQtdAuditoria}
-              keyboardType="numeric"
+              onChangeText={handleQuantidadeChange}
+              onBlur={handleQuantidadeBlur}
+              keyboardType="decimal-pad"
               autoFocus
-              placeholder="0"
+              placeholder="0,000"
+              selectTextOnFocus
             />
 
             <View style={styles.modalBtns}>
@@ -528,11 +554,11 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: 'bold',
     color: '#172B4D',
-    marginBottom: 6,
   },
   modalDesc: {
     fontSize: 14,
     color: '#5E6C84',
+    marginTop: 4,
     marginBottom: 16,
   },
   modalLabel: {
@@ -542,16 +568,16 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   modalInput: {
-    borderWidth: 1,
-    borderColor: '#DFE1E6',
-    borderRadius: 6,
+    borderWidth: 2,
+    borderColor: '#0052cc',
+    borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    fontSize: 20,
+    fontSize: 24,
     fontWeight: 'bold',
     color: '#0747A6',
     textAlign: 'center',
-    backgroundColor: '#FAFBFC',
+    backgroundColor: '#F4F5F7',
     marginBottom: 20,
   },
   modalBtns: {

@@ -70,9 +70,9 @@ export const MainMenuScreen: React.FC<Props> = ({
         <View style={styles.cardInfo}>
           <ShieldCheck size={22} color="#00875A" />
           <View style={{ flex: 1 }}>
-            <Text style={styles.infoTitulo}>Sincronização Ativa</Text>
+            <Text style={styles.infoTitulo}>Banco Conectado ({config.nomeBanco || 'ansg'})</Text>
             <Text style={styles.infoDesc}>
-              Conectado ao servidor {config.servidorIp}:{config.servidorPorta}
+              Servidor: {config.servidorIp} (Porta Automática)
             </Text>
           </View>
         </View>

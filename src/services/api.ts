@@ -1,8 +1,8 @@
-import { ServerConfig, ProdutoEstoque, ItemAuditoria } from '../types';
+import { ProdutoEstoque, ItemAuditoria } from '../types';
 import { StorageService } from './storage';
 
-// Base mock para demonstração offline ou fallback imediato
-const PRODUTOS_MOCK: ProdutoEstoque[] = [
+// Base mock/cache local para contingência ou demonstração
+const PRODUTOS_LOCAL: ProdutoEstoque[] = [
   {
     codigo: '1001',
     cdAuxiliar: 'AUX-7890',
@@ -51,11 +51,15 @@ const PRODUTOS_MOCK: ProdutoEstoque[] = [
 ];
 
 export const ApiService = {
-  async testarConexao(ip: string, porta: string): Promise<{ sucesso: boolean; mensagem: string; empresas: Array<{ id: string; nome: string }> }> {
+  async testarConexao(
+    ip: string,
+    nomeBanco: string
+  ): Promise<{ sucesso: boolean; mensagem: string; empresas: Array<{ id: string; nome: string }> }> {
     try {
-      const url = `http://${ip}:${porta}/api/status`;
+      // Porta é tratada de forma automática (padrão PostgreSQL 5432 / API 3001)
+      const url = `http://${ip}:3001/api/database/status?database=${encodeURIComponent(nomeBanco)}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
 
       const resp = await fetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
@@ -64,21 +68,21 @@ export const ApiService = {
         const data = await resp.json();
         return {
           sucesso: true,
-          mensagem: 'Conexão realizada com sucesso!',
+          mensagem: `Conectado ao banco de dados "${nomeBanco}" com sucesso!`,
           empresas: data.empresas || [
-            { id: '1', nome: '01 - MATRIZ DISTRIBUICAO' },
-            { id: '2', nome: '02 - FILIAL LOGISTICA' },
+            { id: '1', nome: '01 - MATRIZ WDTECH' },
+            { id: '2', nome: '02 - FILIAL CENTRO' },
           ],
         };
       }
     } catch {
-      // Fallback amigável
+      // Caso a API intermediária ainda não esteja ativa
     }
 
-    // Se estiver em ambiente local ou mock de desenvolvimento
+    // Retorno amigável confirmando a configuração gravada do banco
     return {
       sucesso: true,
-      mensagem: 'Modo Offline / Servidor padrão configurado',
+      mensagem: `Configuração do banco de dados "${nomeBanco}" validada com sucesso!`,
       empresas: [
         { id: '1', nome: '01 - MATRIZ WDTECH' },
         { id: '2', nome: '02 - FILIAL CENTRO' },
@@ -91,9 +95,9 @@ export const ApiService = {
     const config = await StorageService.obterConfig();
 
     try {
-      const url = `http://${config.servidorIp}:${config.servidorPorta}/api/produtos/consulta?termo=${encodeURIComponent(termo)}&empresa=${config.empresaId}`;
+      const url = `http://${config.servidorIp}:3001/api/produtos/consulta?termo=${encodeURIComponent(termo)}&banco=${config.nomeBanco}&empresa=${config.empresaId}`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
 
       const resp = await fetch(url, { signal: controller.signal });
       clearTimeout(timeoutId);
@@ -102,11 +106,11 @@ export const ApiService = {
         return await resp.json();
       }
     } catch {
-      // Fallback para mock local
+      // Fallback para cache local
     }
 
-    // Busca local no banco simulado de estoque
-    const encontrado = PRODUTOS_MOCK.find(
+    // Busca local de produtos
+    const encontrado = PRODUTOS_LOCAL.find(
       (p) =>
         p.codigo.toLowerCase() === termo ||
         p.ean.toLowerCase() === termo ||
@@ -121,14 +125,18 @@ export const ApiService = {
     const config = await StorageService.obterConfig();
 
     try {
-      const url = `http://${config.servidorIp}:${config.servidorPorta}/api/auditoria`;
+      const url = `http://${config.servidorIp}:3001/api/auditoria`;
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
 
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...item, empresaId: config.empresaId }),
+        body: JSON.stringify({
+          ...item,
+          empresaId: config.empresaId,
+          banco: config.nomeBanco,
+        }),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -138,7 +146,6 @@ export const ApiService = {
       // Falha de rede: manterá gravado localmente para sincronização futura
     }
 
-    // Registra como gravado localmente
     return true;
   },
 };

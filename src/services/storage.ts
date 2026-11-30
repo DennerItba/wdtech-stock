@@ -1,11 +1,20 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { ServerConfig, UserSession, ProdutoEstoque, ItemAuditoria } from '../types';
+import { ServerConfig, UserSession, ItemAuditoria } from '../types';
 
 const STORAGE_KEYS = {
   CONFIG: '@wdtech:config',
   USER: '@wdtech:user',
   AUDITORIA: '@wdtech:auditoria',
   CACHE_PRODUTOS: '@wdtech:produtos_cache',
+};
+
+export const DEFAULT_CONFIG: ServerConfig = {
+  servidorIp: 'localhost',
+  nomeBanco: 'ansg',
+  porta: '5432', // Porta automática
+  usuarioBanco: 'postgres',
+  empresaId: '1',
+  empresaNome: '01 - MATRIZ WDTECH',
 };
 
 export const StorageService = {
@@ -15,23 +24,17 @@ export const StorageService = {
 
   async obterConfig(): Promise<ServerConfig> {
     const raw = await AsyncStorage.getItem(STORAGE_KEYS.CONFIG);
-    if (!raw) {
-      return {
-        servidorIp: 'localhost',
-        servidorPorta: '8888',
-        empresaId: '1',
-        empresaNome: 'Empresa Principal',
-      };
-    }
+    if (!raw) return DEFAULT_CONFIG;
     try {
-      return JSON.parse(raw);
-    } catch {
+      const parsed = JSON.parse(raw);
       return {
-        servidorIp: 'localhost',
-        servidorPorta: '8888',
-        empresaId: '1',
-        empresaNome: 'Empresa Principal',
+        ...DEFAULT_CONFIG,
+        ...parsed,
+        nomeBanco: parsed.nomeBanco || 'ansg',
+        porta: parsed.porta || '5432',
       };
+    } catch {
+      return DEFAULT_CONFIG;
     }
   },
 
@@ -52,7 +55,6 @@ export const StorageService = {
   async limparUsuario(): Promise<void> {
     const user = await this.obterUsuario();
     if (user && user.lembrar) {
-      // Mantém o nome/usuario mas limpa a sessão ativa
       await AsyncStorage.setItem(STORAGE_KEYS.USER, JSON.stringify({ ...user, token: undefined }));
     } else {
       await AsyncStorage.removeItem(STORAGE_KEYS.USER);
@@ -77,5 +79,5 @@ export const StorageService = {
     const lista = await this.obterItensAuditoria();
     lista.unshift(item);
     await this.salvarItensAuditoria(lista);
-  }
+  },
 };

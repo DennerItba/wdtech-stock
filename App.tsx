@@ -16,7 +16,8 @@ export default function App() {
   const [user, setUser] = useState<UserSession | null>(null);
   const [config, setConfig] = useState<ServerConfig>({
     servidorIp: 'localhost',
-    servidorPorta: '8888',
+    nomeBanco: 'ansg',
+    porta: '5432',
     empresaId: '1',
     empresaNome: '01 - MATRIZ WDTECH',
   });

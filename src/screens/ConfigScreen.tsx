@@ -12,7 +12,7 @@ import {
 import { ServerConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { ApiService } from '../services/api';
-import { ArrowLeft, Save, Server, Building2, CheckCircle2 } from 'lucide-react-native';
+import { ArrowLeft, Save, Database, Building2, CheckCircle2, Zap } from 'lucide-react-native';
 
 interface Props {
   onVoltar: () => void;
@@ -21,7 +21,9 @@ interface Props {
 
 export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
   const [ip, setIp] = useState('localhost');
-  const [porta, setPorta] = useState('8888');
+  const [nomeBanco, setNomeBanco] = useState('ansg');
+  // Porta automática configurada sem precisar digitar
+  const [portaAutomatica] = useState('5432');
   const [empresaId, setEmpresaId] = useState('1');
   const [empresaNome, setEmpresaNome] = useState('01 - MATRIZ WDTECH');
   const [empresasDisponiveis, setEmpresasDisponiveis] = useState<Array<{ id: string; nome: string }>>([
@@ -37,17 +39,17 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
 
   const carregar = async () => {
     const config = await StorageService.obterConfig();
-    setIp(config.servidorIp);
-    setPorta(config.servidorPorta);
-    setEmpresaId(config.empresaId);
-    setEmpresaNome(config.empresaNome);
+    setIp(config.servidorIp || 'localhost');
+    setNomeBanco(config.nomeBanco || 'ansg');
+    setEmpresaId(config.empresaId || '1');
+    setEmpresaNome(config.empresaNome || '01 - MATRIZ WDTECH');
   };
 
   const testarConexao = async () => {
     setTestando(true);
     setMsgStatus(null);
     try {
-      const res = await ApiService.testarConexao(ip, porta);
+      const res = await ApiService.testarConexao(ip, nomeBanco);
       setMsgStatus(res.mensagem);
       if (res.empresas && res.empresas.length > 0) {
         setEmpresasDisponiveis(res.empresas);
@@ -57,25 +59,32 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
         }
       }
     } catch {
-      setMsgStatus('Falha ao tentar conectar ao servidor.');
+      setMsgStatus('Falha ao tentar conectar ao banco de dados.');
     } finally {
       setTestando(false);
     }
   };
 
   const salvar = async () => {
-    if (!ip.trim() || !porta.trim()) {
-      Alert.alert('Atenção', 'Informe o IP e a Porta do servidor.');
+    if (!ip.trim()) {
+      Alert.alert('Atenção', 'Informe o endereço IP do servidor de banco de dados.');
       return;
     }
+    if (!nomeBanco.trim()) {
+      Alert.alert('Atenção', 'Informe o nome do banco de dados (ex: ansg).');
+      return;
+    }
+
     const config: ServerConfig = {
       servidorIp: ip.trim(),
-      servidorPorta: porta.trim(),
+      nomeBanco: nomeBanco.trim(),
+      porta: portaAutomatica, // Porta automática inteligente (5432)
       empresaId,
       empresaNome,
     };
+
     await StorageService.salvarConfig(config);
-    Alert.alert('Sucesso', 'Configurações salvas com sucesso!');
+    Alert.alert('Sucesso', 'Endereço do banco de dados salvo com sucesso!');
     if (onSalvo) onSalvo();
     onVoltar();
   };
@@ -87,7 +96,7 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
         <TouchableOpacity onPress={onVoltar} style={styles.headerBtn}>
           <ArrowLeft size={22} color="#FFFFFF" />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Configurações</Text>
+        <Text style={styles.headerTitle}>Configuração do Banco</Text>
         <TouchableOpacity onPress={salvar} style={styles.headerBtn}>
           <Save size={22} color="#FFFFFF" />
         </TouchableOpacity>
@@ -96,30 +105,47 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.card}>
           <View style={styles.iconHeader}>
-            <Server size={28} color="#0052cc" />
-            <Text style={styles.cardTitle}>Servidor de Dados</Text>
+            <Database size={26} color="#0052cc" />
+            <View>
+              <Text style={styles.cardTitle}>Conexão de Banco de Dados</Text>
+              <Text style={styles.cardSubtitle}>Defina o IP e o nome do banco de dados</Text>
+            </View>
           </View>
 
-          <Text style={styles.label}>Servidor - IP</Text>
+          {/* Endereço IP */}
+          <Text style={styles.label}>Endereço IP do Servidor</Text>
           <TextInput
             style={styles.input}
             value={ip}
             onChangeText={setIp}
-            placeholder="Ex: 192.168.0.100 ou localhost"
+            placeholder="Ex: 192.168.1.100 ou localhost"
             placeholderTextColor="#888"
             autoCapitalize="none"
             autoCorrect={false}
           />
 
-          <Text style={styles.label}>Servidor - Porta</Text>
+          {/* Nome do Banco de Dados */}
+          <Text style={styles.label}>Nome do Banco de Dados</Text>
           <TextInput
             style={styles.input}
-            value={porta}
-            onChangeText={setPorta}
-            placeholder="Ex: 8888"
+            value={nomeBanco}
+            onChangeText={setNomeBanco}
+            placeholder="Ex: ansg"
             placeholderTextColor="#888"
-            keyboardType="numeric"
+            autoCapitalize="none"
+            autoCorrect={false}
           />
+
+          {/* Porta Automática (Sem necessidade de digitação) */}
+          <View style={styles.portaAutoBox}>
+            <View style={styles.portaAutoHeader}>
+              <Zap size={16} color="#00875A" />
+              <Text style={styles.portaAutoTitulo}>Porta de Comunicação: Automática</Text>
+            </View>
+            <Text style={styles.portaAutoDesc}>
+              A porta é gerenciada automaticamente pelo aplicativo (padrão {portaAutomatica} do PostgreSQL), dispensando configuração manual.
+            </Text>
+          </View>
 
           <TouchableOpacity
             style={[styles.btnSecundario, testando && styles.btnDesabilitado]}
@@ -129,7 +155,7 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
             {testando ? (
               <ActivityIndicator color="#0052cc" />
             ) : (
-              <Text style={styles.btnSecundarioTexto}>Testar Conexão</Text>
+              <Text style={styles.btnSecundarioTexto}>Testar Conexão com o Banco</Text>
             )}
           </TouchableOpacity>
 
@@ -141,13 +167,14 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
           )}
         </View>
 
+        {/* Seleção de Empresa */}
         <View style={styles.card}>
           <View style={styles.iconHeader}>
-            <Building2 size={28} color="#0052cc" />
-            <Text style={styles.cardTitle}>Empresa</Text>
+            <Building2 size={26} color="#0052cc" />
+            <Text style={styles.cardTitle}>Empresa / Unidade</Text>
           </View>
 
-          <Text style={styles.label}>Selecione a Filial / Unidade:</Text>
+          <Text style={styles.label}>Filial Ativa:</Text>
           {empresasDisponiveis.map((emp) => (
             <TouchableOpacity
               key={emp.id}
@@ -219,13 +246,18 @@ const styles = StyleSheet.create({
   iconHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     marginBottom: 16,
   },
   cardTitle: {
     fontSize: 16,
     fontWeight: 'bold',
     color: '#172B4D',
+  },
+  cardSubtitle: {
+    fontSize: 12,
+    color: '#6B778C',
+    marginTop: 2,
   },
   label: {
     fontSize: 13,
@@ -243,6 +275,30 @@ const styles = StyleSheet.create({
     color: '#172B4D',
     marginBottom: 14,
     backgroundColor: '#FAFBFC',
+  },
+  portaAutoBox: {
+    backgroundColor: '#E3FCEF',
+    borderWidth: 1,
+    borderColor: '#ABF5D1',
+    borderRadius: 6,
+    padding: 12,
+    marginBottom: 14,
+  },
+  portaAutoHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 4,
+  },
+  portaAutoTitulo: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: '#006644',
+  },
+  portaAutoDesc: {
+    fontSize: 12,
+    color: '#006644',
+    lineHeight: 16,
   },
   btnSecundario: {
     borderWidth: 1,

@@ -1,6 +1,9 @@
 export interface ServerConfig {
   servidorIp: string;
-  servidorPorta: string;
+  nomeBanco: string;       // Nome do banco: padrão 'ansg'
+  porta: string;           // Porta automática padrão '5432' (ou '8888')
+  usuarioBanco?: string;   // Padrão 'postgres'
+  senhaBanco?: string;
   empresaId: string;
   empresaNome: string;
 }

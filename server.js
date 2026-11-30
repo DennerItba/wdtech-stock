@@ -1,42 +1,27 @@
 const express = require('express');
 const cors = require('cors');
+const path = require('path');
 const { Pool } = require('pg');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-const PORT = 3001;
+const PORT = 3000;
 
-const pools = {};
+const pool = new Pool({
+  host: '127.0.0.1',
+  port: 5432,
+  database: 'ansg',
+  user: 'postgres',
+  password: 'atma123@#$',
+  connectionTimeoutMillis: 5000,
+  application_name: 'ANSETUP',
+});
 
-function getPool(host, database, user = 'postgres', password = 'atma123@#$') {
-  const cleanHost = (!host || host === 'localhost' || host === '127.0.0.1') ? '127.0.0.1' : host;
-  const cleanDb = database || 'ansg';
-  const cleanUser = user || 'postgres';
-  const key = `${cleanHost}_${cleanDb}_${cleanUser}`;
-
-  if (!pools[key]) {
-    pools[key] = new Pool({
-      host: cleanHost,
-      port: 5432,
-      database: cleanDb,
-      user: cleanUser,
-      password: password || 'atma123@#$',
-      connectionTimeoutMillis: 5000,
-      application_name: 'ANSETUP',
-    });
-  }
-  return pools[key];
-}
-
-// 1. Rota de Conexão e Empresas instaladas no banco ansg (cg_emp)
+// 1. Status e Empresas do ansg
 app.get('/api/database/status', async (req, res) => {
-  const host = req.query.host || req.query.ip || '127.0.0.1';
-  const database = req.query.database || req.query.banco || 'ansg';
-
   try {
-    const pool = getPool(host, database);
     const result = await pool.query(
       'SELECT id_emp, razao, fantasia, cnpj FROM public.cg_emp ORDER BY id_emp ASC'
     );
@@ -51,7 +36,7 @@ app.get('/api/database/status', async (req, res) => {
 
     return res.json({
       sucesso: true,
-      mensagem: `Conectado diretamente ao PostgreSQL no banco "${database}"!`,
+      mensagem: `Conectado diretamente ao PostgreSQL no banco "ansg"!`,
       empresas,
     });
   } catch (error) {
@@ -64,11 +49,9 @@ app.get('/api/database/status', async (req, res) => {
   }
 });
 
-// 2. Rota de Consulta de Produtos com ALINHAMENTO ESTRITO AO id_prod
+// 2. Consulta de Produtos
 app.get('/api/produtos/consulta', async (req, res) => {
   const termo = (req.query.termo || '').trim();
-  const host = req.query.host || '127.0.0.1';
-  const database = req.query.banco || 'ansg';
   const empresaId = parseInt(req.query.empresa || '1', 10);
 
   if (!termo) {
@@ -76,9 +59,6 @@ app.get('/api/produtos/consulta', async (req, res) => {
   }
 
   try {
-    const pool = getPool(host, database);
-
-    // Passo 1: Localiza com precisão o id_prod
     const findIdQuery = `
       SELECT p.id_prod
       FROM public.eq_prod p
@@ -100,7 +80,6 @@ app.get('/api/produtos/consulta', async (req, res) => {
 
     const idProd = idResult.rows[0].id_prod;
 
-    // Passo 2: Busca dados cadastrais e saldo real em eq_prod_qtde da empresa selecionada
     const detailQuery = `
       SELECT 
         p.id_prod,
@@ -143,13 +122,9 @@ app.get('/api/produtos/consulta', async (req, res) => {
   }
 });
 
-// 3. Rota de Auditoria com ATUALIZAÇÃO DIRETA NO BANCO ANSG
-// Cria a sessão transacional compatível com o ANSG (ANSETUP / vtransacion_temp)
-// Atualiza o saldo real em eq_prod_qtde e alimenta eq_audit_prod
+// 3. Auditoria e Atualização no ansg
 app.post('/api/auditoria', async (req, res) => {
-  const { produtoCodigo, quantidadeInformada, empresaId, banco, host } = req.body;
-  const dbHost = host || '127.0.0.1';
-  const database = banco || 'ansg';
+  const { produtoCodigo, quantidadeInformada, empresaId } = req.body;
 
   const idProd = parseInt(produtoCodigo, 10);
   const novaQtde = parseFloat(quantidadeInformada);
@@ -159,14 +134,12 @@ app.post('/api/auditoria', async (req, res) => {
     return res.status(400).json({ error: 'Código ou quantidade inválida.' });
   }
 
-  const pool = getPool(dbHost, database);
   const client = await pool.connect();
 
   try {
     await client.query('BEGIN');
     await client.query("SET application_name = 'ANSETUP'");
     
-    // Tabela temporária de auditoria requerida pela trigger fun_trg_gerar_log do ANSG
     await client.query(`
       CREATE TEMP TABLE IF NOT EXISTS vtransacion_temp (
         guid varchar,
@@ -188,7 +161,6 @@ app.post('/api/auditoria', async (req, res) => {
       VALUES ('WDTECH-ESTOQUE', 1, 'OPERADOR', 'WDTECH', 'AuditoriaEstoque', '127.0.0.1', 'postgres', 'atma123@#$', 'ansg', '5432');
     `);
 
-    // 1. Obter quantidade atual do produto antes da alteração
     const saldoAtualRes = await client.query(
       `SELECT qtde FROM public.eq_prod_qtde WHERE id_prod = $1 AND id_emp = $2 LIMIT 1`,
       [idProd, empId]
@@ -196,7 +168,6 @@ app.post('/api/auditoria', async (req, res) => {
 
     const qtdeAnterior = saldoAtualRes.rows.length > 0 ? parseFloat(saldoAtualRes.rows[0].qtde) : 0;
 
-    // 2. Atualizar ou inserir saldo real em eq_prod_qtde
     if (saldoAtualRes.rows.length > 0) {
       await client.query(
         `UPDATE public.eq_prod_qtde 
@@ -212,7 +183,6 @@ app.post('/api/auditoria', async (req, res) => {
       );
     }
 
-    // 3. Registrar auditoria em eq_audit_prod (histórico oficial do ERP ANSG)
     try {
       const auditNextIdRes = await client.query(
         `SELECT COALESCE(MAX(id_audit_prod), 0) + 1 as next_id FROM public.eq_audit_prod`
@@ -249,6 +219,18 @@ app.post('/api/auditoria', async (req, res) => {
   }
 });
 
+// Arquivos estáticos do app
+const distPath = path.join(__dirname, 'dist');
+app.use(express.static(distPath));
+
+// Fallback SPA sem wildcard problemático
+app.use((req, res, next) => {
+  if (req.method === 'GET' && !req.path.startsWith('/api')) {
+    return res.sendFile(path.join(distPath, 'index.html'));
+  }
+  next();
+});
+
 app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 Conector direto PostgreSQL ansg ativo na porta ${PORT}`);
+  console.log(`🚀 Servidor Unificado Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
 });

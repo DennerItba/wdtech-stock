@@ -52,9 +52,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
   const [produto, setProduto] = useState<ProdutoEstoque | null>(null);
   const [erroMsg, setErroMsg] = useState<string | null>(null);
 
-  // Modal de Auditoria
+  // Modal de Auditoria - Inicia zerado para facilitar a digitação direta
   const [modalAuditoria, setModalAuditoria] = useState(false);
-  const [qtdAuditoria, setQtdAuditoria] = useState('0,000');
+  const [qtdAuditoria, setQtdAuditoria] = useState('');
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
   const consultar = async (termoParaConsultar?: string) => {
@@ -96,20 +96,25 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     });
   };
 
-  // Tratar entrada da quantidade contada mantendo a formatação decimal dm_qtde
   const handleQuantidadeChange = (text: string) => {
-    // Permite digitação com vírgula ou ponto
     setQtdAuditoria(text);
   };
 
   const handleQuantidadeBlur = () => {
-    // Ao sair do campo, ajusta para as 3 casas decimais do ansg (ex: 10 -> 10,000)
-    setQtdAuditoria(formatarQuantidadeAnsg(qtdAuditoria));
+    if (qtdAuditoria.trim() !== '') {
+      setQtdAuditoria(formatarQuantidadeAnsg(qtdAuditoria));
+    }
+  };
+
+  const abrirModalAuditoria = () => {
+    // Campo vem ZERADO / LIMPO para facilitar a digitação direta pelo operador
+    setQtdAuditoria('');
+    setModalAuditoria(true);
   };
 
   const confirmarEnvioAuditoria = async () => {
     if (!produto) return;
-    const cleanNum = qtdAuditoria.replace(/\./g, '').replace(',', '.');
+    const cleanNum = qtdAuditoria ? qtdAuditoria.replace(/\./g, '').replace(',', '.') : '0';
     const qtd = parseFloat(cleanNum);
     if (isNaN(qtd) || qtd < 0) {
       Alert.alert('Atenção', 'Informe uma quantidade válida para a auditoria.');
@@ -119,7 +124,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     setEnviandoAuditoria(true);
     const item = {
       id: Date.now().toString(),
-      produtoCodigo: produto.codigo,
+      produtoCodigo: produto.codigo, // id_prod
       descricao: produto.descricao,
       quantidadeInformada: qtd,
       dataHora: new Date().toISOString(),
@@ -130,9 +135,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
     try {
       await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
-      Alert.alert('Sucesso', `Quantidade (${formatarQuantidadeAnsg(qtd)}) gravada com sucesso no banco ansg!`);
+      Alert.alert('Sucesso', `Quantidade (${formatarQuantidadeAnsg(qtd)}) gravada para o id_prod ${produto.codigo}!`);
       setModalAuditoria(false);
-      setQtdAuditoria('0,000');
+      setQtdAuditoria('');
     } catch {
       Alert.alert('Aviso', 'Erro de conexão. Quantidade salva localmente para envio posterior.');
       await StorageService.adicionarAuditoria({ ...item, status: 'PENDENTE' });
@@ -144,7 +149,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
 
   return (
     <View style={styles.container}>
-      {/* Topo / Header principal com atalho direto de Configuração */}
+      {/* Topo / Header */}
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <Text style={styles.headerTitle}>WDTECH STOCK</Text>
@@ -156,7 +161,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
         </TouchableOpacity>
       </View>
 
-      {/* Barra de Status do Banco de Dados Conectado */}
+      {/* Barra de Status do Banco */}
       <TouchableOpacity style={styles.bannerBanco} onPress={onAbrirConfig}>
         <Database size={16} color="#0052cc" />
         <Text style={styles.bannerBancoTexto}>
@@ -166,7 +171,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
       </TouchableOpacity>
 
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Painel de Busca e Código */}
+        {/* Painel de Busca com Teclado Numérico */}
         <View style={styles.searchCard}>
           <Text style={styles.searchLabel}>Código / Código de Barras / EAN</Text>
           <View style={styles.inputRow}>
@@ -176,7 +181,8 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
               onChangeText={setCodigoInput}
               placeholder="Digite o código ou EAN..."
               placeholderTextColor="#888"
-              keyboardType="default"
+              keyboardType="numeric" // TECLADO DE NÚMEROS AO CLICAR
+              inputMode="numeric"    // Suporte web e mobile para abrir teclado numérico
               onSubmitEditing={() => consultar()}
             />
             <TouchableOpacity style={styles.btnCamera} onPress={abrirScanner}>
@@ -255,13 +261,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             <View style={styles.divider} />
 
             {/* Botão de Auditoria */}
-            <TouchableOpacity
-              style={styles.btnAuditoria}
-              onPress={() => {
-                setQtdAuditoria(formatarQuantidadeAnsg(produto.quantidade));
-                setModalAuditoria(true);
-              }}
-            >
+            <TouchableOpacity style={styles.btnAuditoria} onPress={abrirModalAuditoria}>
               <ClipboardList size={20} color="#FFFFFF" />
               <Text style={styles.btnAuditoriaTexto}>Auditar Quantidade de Estoque</Text>
             </TouchableOpacity>
@@ -269,7 +269,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
         )}
       </ScrollView>
 
-      {/* Modal de Auditoria com Formatação idêntica ao ansg (DecimalDigits: 3, ValueType: Float) */}
+      {/* Modal de Auditoria - Campo zerado e teclado numérico */}
       <Modal
         visible={modalAuditoria}
         animationType="slide"
@@ -281,15 +281,17 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({
             <Text style={styles.modalTitulo}>Auditoria de Produto</Text>
             <Text style={styles.modalDesc}>{produto?.descricao}</Text>
 
-            <Text style={styles.modalLabel}>Quantidade contada fisicamente (dm_qtde):</Text>
+            <Text style={styles.modalLabel}>Quantidade contada fisicamente:</Text>
             <TextInput
               style={styles.modalInput}
               value={qtdAuditoria}
               onChangeText={handleQuantidadeChange}
               onBlur={handleQuantidadeBlur}
-              keyboardType="decimal-pad"
+              keyboardType="decimal-pad" // Teclado numérico com separador decimal
+              inputMode="decimal"
               autoFocus
               placeholder="0,000"
+              placeholderTextColor="#999"
               selectTextOnFocus
             />
 

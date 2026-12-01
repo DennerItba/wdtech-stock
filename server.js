@@ -7,6 +7,14 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// Desabilitar cache para APIs para garantir leitura em tempo real do banco ANSG
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  next();
+});
+
 const PORT = 3000;
 
 const pool = new Pool({
@@ -95,8 +103,20 @@ app.get('/api/produtos/consulta', async (req, res) => {
           ''
         ) as referencia,
         COALESCE(
-          (SELECT q.qtde FROM public.eq_prod_qtde q WHERE q.id_prod = p.id_prod AND q.id_emp = $2 LIMIT 1),
-          (SELECT q.qtde FROM public.eq_prod_qtde q WHERE q.id_prod = p.id_prod LIMIT 1),
+          (
+            SELECT q.qtde
+            FROM public.eq_prod_qtde q
+            WHERE q.id_prod = p.id_prod AND q.id_emp = $2
+            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+            LIMIT 1
+          ),
+          (
+            SELECT q.qtde
+            FROM public.eq_prod_qtde q
+            WHERE q.id_prod = p.id_prod
+            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+            LIMIT 1
+          ),
           0
         ) as qtde
       FROM public.eq_prod p
@@ -122,7 +142,7 @@ app.get('/api/produtos/consulta', async (req, res) => {
   }
 });
 
-// 3. Auditoria e Atualização no ansg
+// 3. Auditoria e Atualização real no ansg
 app.post('/api/auditoria', async (req, res) => {
   const { produtoCodigo, quantidadeInformada, empresaId } = req.body;
 
@@ -130,102 +150,182 @@ app.post('/api/auditoria', async (req, res) => {
   const novaQtde = parseFloat(quantidadeInformada);
   const empId = parseInt(empresaId || '1', 10);
 
-  if (isNaN(idProd) || isNaN(novaQtde)) {
+  if (isNaN(idProd) || isNaN(novaQtde) || novaQtde < 0) {
     return res.status(400).json({ error: 'Código ou quantidade inválida.' });
   }
 
   const client = await pool.connect();
+  let idProdQtdeAtualizado = null;
+  let tipoEstoqueUsado = 1;
+  let qtdeAnterior = 0;
 
   try {
     await client.query('BEGIN');
-    await client.query("SET application_name = 'ANSETUP'");
-    
-    await client.query(`
-      CREATE TEMP TABLE IF NOT EXISTS vtransacion_temp (
-        guid varchar,
-        id_usr int,
-        ds_usr varchar,
-        provider varchar,
-        metodo varchar,
-        db_host varchar,
-        db_user varchar,
-        db_password varchar,
-        db_name varchar,
-        db_port varchar
-      ) ON COMMIT DROP;
-    `);
+    await client.query("SET LOCAL application_name = 'ANSETUP'");
 
-    await client.query(`
-      DELETE FROM vtransacion_temp;
-      INSERT INTO vtransacion_temp 
-      VALUES ('WDTECH-ESTOQUE', 1, 'OPERADOR', 'WDTECH', 'AuditoriaEstoque', '127.0.0.1', 'postgres', 'atma123@#$', 'ansg', '5432');
-    `);
+    // Garante que o produto existe
+    const prodExists = await client.query(
+      'SELECT id_prod FROM public.eq_prod WHERE id_prod = $1 LIMIT 1',
+      [idProd]
+    );
+    if (prodExists.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: `Produto id_prod=${idProd} não encontrado.` });
+    }
 
+    // Bloqueia e obtém exatamente o registro de estoque principal (priorizando id_tipo_estoque = 1)
     const saldoAtualRes = await client.query(
-      `SELECT qtde FROM public.eq_prod_qtde WHERE id_prod = $1 AND id_emp = $2 LIMIT 1`,
+      `SELECT id_prod_qtde, id_tipo_estoque, qtde
+       FROM public.eq_prod_qtde
+       WHERE id_prod = $1 AND id_emp = $2
+       ORDER BY CASE WHEN id_tipo_estoque = 1 THEN 0 ELSE 1 END, id_tipo_estoque ASC
+       LIMIT 1
+       FOR UPDATE`,
       [idProd, empId]
     );
 
-    const qtdeAnterior = saldoAtualRes.rows.length > 0 ? parseFloat(saldoAtualRes.rows[0].qtde) : 0;
-
     if (saldoAtualRes.rows.length > 0) {
-      await client.query(
-        `UPDATE public.eq_prod_qtde 
-         SET qtde = $1, dt_hr_ult_alteracao = NOW() 
-         WHERE id_prod = $2 AND id_emp = $3`,
-        [novaQtde, idProd, empId]
+      idProdQtdeAtualizado = saldoAtualRes.rows[0].id_prod_qtde;
+      tipoEstoqueUsado = parseInt(saldoAtualRes.rows[0].id_tipo_estoque, 10) || 1;
+      qtdeAnterior = parseFloat(saldoAtualRes.rows[0].qtde) || 0;
+
+      const updRes = await client.query(
+        `UPDATE public.eq_prod_qtde
+         SET qtde = $1, dt_hr_ult_alteracao = NOW()
+         WHERE id_prod_qtde = $2
+         RETURNING id_prod_qtde, qtde`,
+        [novaQtde, idProdQtdeAtualizado]
       );
+      if (updRes.rowCount !== 1) {
+        throw new Error(`Falha ao atualizar eq_prod_qtde (id_prod_qtde=${idProdQtdeAtualizado}).`);
+      }
     } else {
-      await client.query(
-        `INSERT INTO public.eq_prod_qtde (id_prod, id_emp, id_tipo_estoque, qtde, dt_hr_ult_alteracao)
-         VALUES ($1, $2, 1, $3, NOW())`,
+      const insRes = await client.query(
+        `INSERT INTO public.eq_prod_qtde
+           (id_prod_qtde, id_prod, id_emp, id_tipo_estoque, qtde, qtde_minima, qtde_maxima, dt_hr_ult_alteracao)
+         VALUES
+           (nextval('public.g_id_prod_qtde'), $1, $2, 1, $3, 0, 0, NOW())
+         RETURNING id_prod_qtde, qtde`,
         [idProd, empId, novaQtde]
       );
+      idProdQtdeAtualizado = insRes.rows[0].id_prod_qtde;
+      tipoEstoqueUsado = 1;
+      qtdeAnterior = 0;
     }
 
+    // Registra histórico de auditoria em SAVEPOINT isolado para NUNCA abortar o UPDATE principal
+    await client.query('SAVEPOINT sp_audit');
     try {
-      const auditNextIdRes = await client.query(
-        `SELECT COALESCE(MAX(id_audit_prod), 0) + 1 as next_id FROM public.eq_audit_prod`
+      let idAudit = null;
+      const existingAudit = await client.query(
+        `SELECT id_audit
+         FROM public.eq_audit
+         WHERE id_emp = $1
+           AND descricao = 'AUDITORIA APP WDTECH STOCK'
+           AND dt_abertura = CURRENT_DATE
+         ORDER BY id_audit DESC
+         LIMIT 1`,
+        [empId]
       );
-      const nextAuditId = auditNextIdRes.rows[0].next_id;
 
+      if (existingAudit.rows.length > 0) {
+        idAudit = existingAudit.rows[0].id_audit;
+      } else {
+        const funRes = await client.query(
+          `SELECT COALESCE(
+             (SELECT id_pes_fun FROM public.eq_audit ORDER BY id_audit DESC LIMIT 1),
+             (SELECT id_pes FROM public.fn_pes ORDER BY id_pes ASC LIMIT 1)
+           ) AS id_pes_fun`
+        );
+        const idPesFun = funRes.rows[0].id_pes_fun;
+
+        const newAuditRes = await client.query(
+          `INSERT INTO public.eq_audit
+             (id_audit, id_emp, id_pes_fun, dt_abertura, dt_fechamento, descricao, status, tipo, acumulativa, geral)
+           VALUES
+             (nextval('public.g_id_audit'), $1, $2, CURRENT_DATE, CURRENT_DATE, 'AUDITORIA APP WDTECH STOCK', 'FECHADO', 'AUDITORIA', 'NAO', 'NAO')
+           RETURNING id_audit`,
+          [empId, idPesFun]
+        );
+        idAudit = newAuditRes.rows[0].id_audit;
+      }
+
+      const qtdeDiferenca = novaQtde - qtdeAnterior;
       await client.query(
-        `INSERT INTO public.eq_audit_prod 
-         (id_audit_prod, id_audit, id_prod, id_tipo_estoque, qtde, qtde_a, dt_auditoria, hr_auditoria)
-         VALUES ($1, 1, $2, 1, $3, $4, CURRENT_DATE, CURRENT_TIME)`,
-        [nextAuditId, idProd, novaQtde, qtdeAnterior]
+        `INSERT INTO public.eq_audit_prod
+           (id_audit_prod, id_audit, id_prod, id_tipo_estoque, qtde, qtde_a, qtde_d, dt_auditoria, hr_auditoria)
+         VALUES
+           (nextval('public.g_id_audit_prod'), $1, $2, $3, $4, $5, $6, CURRENT_DATE, CURRENT_TIME)`,
+        [idAudit, idProd, tipoEstoqueUsado, novaQtde, qtdeAnterior, qtdeDiferenca]
       );
+
+      await client.query('RELEASE SAVEPOINT sp_audit');
     } catch (auditErr) {
-      console.warn('Aviso: eq_audit_prod:', auditErr.message);
+      await client.query('ROLLBACK TO SAVEPOINT sp_audit');
+      console.warn('Aviso ao gravar histórico eq_audit_prod (estoque principal preservado):', auditErr.message);
     }
 
-    await client.query('COMMIT');
-
-    console.log(`✅ [AUDITORIA ANSG SUCESSO] id_prod: ${idProd} atualizado para ${novaQtde} (Anterior: ${qtdeAnterior}) na Empresa ${empId}`);
-
-    return res.json({
-      sucesso: true,
-      mensagem: `Estoque do produto ${idProd} atualizado para ${novaQtde} no banco ANSG com sucesso!`,
-      id_prod: idProd,
-      qtde_anterior: qtdeAnterior,
-      qtde_nova: novaQtde,
-    });
+    const commitRes = await client.query('COMMIT');
+    if (commitRes.command !== 'COMMIT') {
+      throw new Error(`Transação PostgreSQL abortada no commit (${commitRes.command}).`);
+    }
   } catch (err) {
-    await client.query('ROLLBACK');
+    try {
+      await client.query('ROLLBACK');
+    } catch {}
     console.error('Erro na transação de auditoria:', err);
     return res.status(500).json({ error: `Erro no PostgreSQL ANSG: ${err.message}` });
   } finally {
     client.release();
   }
+
+  // Confirmação real pós-commit fora da transação
+  try {
+    const verifyRes = await pool.query(
+      'SELECT qtde, dt_hr_ult_alteracao FROM public.eq_prod_qtde WHERE id_prod_qtde = $1',
+      [idProdQtdeAtualizado]
+    );
+    const qtdePersistida = verifyRes.rows.length > 0 ? parseFloat(verifyRes.rows[0].qtde) : null;
+
+    if (qtdePersistida === null || Math.abs(qtdePersistida - novaQtde) > 0.0009) {
+      throw new Error(
+        `Divergência após commit: esperado ${novaQtde}, encontrado ${qtdePersistida} no banco.`
+      );
+    }
+
+    console.log(
+      `✅ [AUDITORIA ANSG CONFIRMADA NO BANCO] id_prod=${idProd} (id_prod_qtde=${idProdQtdeAtualizado}) | ${qtdeAnterior} -> ${qtdePersistida} | Empresa ${empId}`
+    );
+
+    return res.json({
+      sucesso: true,
+      mensagem: `Estoque do produto ${idProd} atualizado para ${qtdePersistida} no banco ANSG com sucesso!`,
+      id_prod: idProd,
+      qtde_anterior: qtdeAnterior,
+      qtde_nova: qtdePersistida,
+    });
+  } catch (verifyErr) {
+    console.error('Falha na verificação pós-commit:', verifyErr);
+    return res.status(500).json({ error: `Erro de confirmação no PostgreSQL: ${verifyErr.message}` });
+  }
 });
 
-// Arquivos estáticos do app
+// Arquivos estáticos do app (sem cache em index.html para evitar bundle antigo no celular)
 const distPath = path.join(__dirname, 'dist');
-app.use(express.static(distPath));
+app.use(
+  express.static(distPath, {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('index.html')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      }
+    },
+  })
+);
 
 // Fallback SPA sem wildcard problemático
 app.use((req, res, next) => {
   if (req.method === 'GET' && !req.path.startsWith('/api')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     return res.sendFile(path.join(distPath, 'index.html'));
   }
   next();

@@ -49,7 +49,9 @@ export const ApiService = {
     return null;
   },
 
-  async enviarAuditoria(item: ItemAuditoria): Promise<{ sucesso: boolean; mensagem?: string }> {
+  async enviarAuditoria(
+    item: ItemAuditoria
+  ): Promise<{ sucesso: boolean; mensagem?: string; qtde_anterior?: number; qtde_nova?: number }> {
     const config = await StorageService.obterConfig();
 
     // Chamada relativa na MESMA porta 3000

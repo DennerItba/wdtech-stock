@@ -31,10 +31,26 @@ interface Props {
   onAbrirConfig: () => void;
 }
 
+// Converte entrada decimal PT-BR ou EN sem perder casas decimais
+function parseQuantidadeInput(val: number | string): number {
+  if (val === undefined || val === null || val === '') return NaN;
+  if (typeof val === 'number') return val;
+  const trimmed = val.trim();
+  if (!trimmed) return NaN;
+  if (trimmed.includes(',')) {
+    return parseFloat(trimmed.replace(/\./g, '').replace(',', '.'));
+  }
+  const dots = (trimmed.match(/\./g) || []).length;
+  if (dots > 1) {
+    return parseFloat(trimmed.replace(/\./g, ''));
+  }
+  return parseFloat(trimmed);
+}
+
 // Formatação idêntica ao domínio dm_qtde do ANSG (3 casas decimais)
 function formatarQuantidadeAnsg(val: number | string): string {
   if (val === undefined || val === null || val === '') return '0,000';
-  const num = typeof val === 'string' ? parseFloat(val.replace(/\./g, '').replace(',', '.')) : val;
+  const num = parseQuantidadeInput(val);
   if (isNaN(num)) return '0,000';
   return num.toLocaleString('pt-BR', {
     minimumFractionDigits: 3,
@@ -143,8 +159,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
 
   const confirmarEnvioAuditoria = async () => {
     if (!produto) return;
-    const cleanNum = qtdAuditoria ? qtdAuditoria.replace(/\./g, '').replace(',', '.') : '0';
-    const qtd = parseFloat(cleanNum);
+    const qtd = qtdAuditoria.trim() === '' ? NaN : parseQuantidadeInput(qtdAuditoria);
     if (isNaN(qtd) || qtd < 0) {
       alert('Informe uma quantidade válida para a auditoria.');
       return;
@@ -162,12 +177,16 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     };
 
     try {
-      await ApiService.enviarAuditoria(item);
+      const resposta = await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
-      
-      // Fecha modal de digitação e abre confirmação garantida
+
+      const qtdConfirmada = resposta.qtde_nova ?? qtd;
+
+      // Fecha modal de digitação e abre confirmação garantida com valor real confirmado no PostgreSQL
       setModalAuditoria(false);
-      setMsgSucesso(`Quantidade (${formatarQuantidadeAnsg(qtd)}) do produto "${produto.descricao}" atualizada com sucesso no banco de dados ANSG!`);
+      setMsgSucesso(
+        `Quantidade (${formatarQuantidadeAnsg(qtdConfirmada)}) do produto "${produto.descricao}" gravada e confirmada no banco de dados ANSG!`
+      );
       setModalSucesso(true);
     } catch (err: any) {
       alert(`Erro ao atualizar banco ANSG: ${err.message || 'Falha de comunicação'}`);

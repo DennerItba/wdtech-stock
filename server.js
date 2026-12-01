@@ -382,7 +382,7 @@ app.get('/api/ean/lookup/:ean', async (req, res) => {
       'fields=product_name,product_name_pt,generic_name,generic_name_pt,brands,categories,quantity,product_quantity,product_quantity_unit,image_front_url,image_url';
 
     // Dispara consultas online (payload enxuto via fields=) e inteligência local no ANSG em paralelo
-    const [offFood, offProd, offBeauty, upcDb, gs1Match, catalogUnid, catalogDpto, defaultStats] =
+    const [offFood, offProd, offBeauty, upcDb, gs1Match, catalogUnid, catalogDpto, catalogFatorCx, defaultStats] =
       await Promise.all([
         fetchExternalJson(`https://world.openfoodfacts.org/api/v2/product/${ean}.json?${offFields}`),
         fetchExternalJson(`https://world.openproductsfacts.org/api/v2/product/${ean}.json?${offFields}`),
@@ -406,6 +406,9 @@ app.get('/api/ean/lookup/:ean', async (req, res) => {
         pool.query('SELECT id_unid, sigla, descricao FROM public.tb_unid ORDER BY id_unid ASC LIMIT 15'),
         pool.query(
           "SELECT id_dpto, descricao FROM public.eq_dpto WHERE tipo = 'DEPTO' ORDER BY id_dpto ASC LIMIT 25"
+        ),
+        pool.query(
+          'SELECT id_fatorcx, sigla, fator FROM public.tb_fatorcx ORDER BY fator ASC, id_fatorcx ASC LIMIT 40'
         ),
         pool.query(
           `SELECT
@@ -534,6 +537,11 @@ app.get('/api/ean/lookup/:ean', async (req, res) => {
     const unidMatch = catalogUnid.rows.find((u) => u.sigla === unidadeSugerida) || catalogUnid.rows[0];
     const idUnidSugerida = gs1Row?.id_unid_v ? String(gs1Row.id_unid_v) : String(unidMatch?.id_unid || '1');
 
+    const defaultFatorRow =
+      catalogFatorCx.rows.find((f) => f.sigla === '01' || Number(f.fator) === 1) ||
+      catalogFatorCx.rows[0];
+    const defaultFatorId = String(defaultFatorRow?.id_fatorcx || '1');
+
     return res.json({
       sucesso: true,
       encontradoOnline: Boolean(descricaoNormalizada),
@@ -551,6 +559,8 @@ app.get('/api/ean/lookup/:ean', async (req, res) => {
       idGradeTrib: gs1Row?.id_grade_trib
         ? String(gs1Row.id_grade_trib)
         : String(defaultStats.rows[0]?.default_grade_trib || '230'),
+      idFatorCxEntrada: defaultFatorId,
+      idFatorCxSaida: defaultFatorId,
       ncm: ncmInfo,
       produtoReferenciaMesmoFabricante: gs1Row?.ref_produto || null,
       catalogos: {
@@ -562,6 +572,11 @@ app.get('/api/ean/lookup/:ean', async (req, res) => {
         departamentos: catalogDpto.rows.map((d) => ({
           id: String(d.id_dpto),
           descricao: d.descricao,
+        })),
+        fatoresCx: catalogFatorCx.rows.map((f) => ({
+          id: String(f.id_fatorcx),
+          sigla: f.sigla,
+          fator: parseFloat(f.fator) || 1,
         })),
       },
     });
@@ -616,6 +631,8 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
     marcaNome,
     idNcm,
     idGradeTrib,
+    idFatorCxEntrada,
+    idFatorCxSaida,
     precoCusto,
     precoVenda,
     estoqueInicial,
@@ -693,6 +710,18 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
     const dptoIdFinal = parseInt(idDpto || '1', 10) || 1;
     const gradeTribFinal = idGradeTrib ? parseInt(idGradeTrib, 10) : 230;
 
+    // Resolve Fator Cx Entrada e Saída (padrão id_fatorcx = 1 -> sigla '01' / fator 1)
+    let fatorEntradaId = parseInt(idFatorCxEntrada || '1', 10) || 1;
+    let fatorSaidaId = parseInt(idFatorCxSaida || '1', 10) || 1;
+    const fatorCheck = await client.query(
+      'SELECT id_fatorcx, fator FROM public.tb_fatorcx WHERE id_fatorcx = ANY($1::bigint[])',
+      [[fatorEntradaId, fatorSaidaId]]
+    );
+    const fatorMap = new Map(fatorCheck.rows.map((r) => [parseInt(r.id_fatorcx, 10), parseFloat(r.fator) || 1]));
+    if (!fatorMap.has(fatorEntradaId)) fatorEntradaId = 1;
+    if (!fatorMap.has(fatorSaidaId)) fatorSaidaId = 1;
+    const cpFatorCxValor = Math.max(1, Math.round(fatorMap.get(fatorEntradaId) || 1));
+
     // 1. Inserir em eq_prod
     const nextIdRes = await client.query("SELECT nextval('public.g_id_prod') AS id_prod");
     novoIdProd = parseInt(nextIdRes.rows[0].id_prod, 10);
@@ -709,7 +738,7 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
          peso, dt_cad, escala_relevante, xtax_atualizar, exibir_mobile, extra, dt_hr_ult_alteracao
        ) VALUES (
          $1, $2, $3, $3, $3, $4, $5,
-         1, 1, $6, $7, $8, $9,
+         1, $11, $6, $7, $8, $9,
          'NAO', 'NAO', 'NAO', 'NAO', 'SIM', 'NAO', 'NAO',
          $10, CURRENT_DATE, 'SIM', 'SIM', 'NAO', 'NAO', NOW()
        )`,
@@ -724,6 +753,7 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
         auxFinal,
         refFinal,
         pesoNum,
+        fatorSaidaId,
       ]
     );
 
@@ -747,14 +777,14 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
          per_desc_padrao, per_desc_maximo, per_acrescimo,
          vr_custo_aquisicao, vr_custo_reposicao, vr_custo_efetivo, vr_custo_medio,
          vr_venda_atual, vr_venda_sugestao, vr_venda_pmz, vr_venda_pmc, vr_venda_anterior,
-         dt_precificacao, pendente_trib, dt_hr_ult_alteracao
+         cp_fatorcx, dt_precificacao, pendente_trib, dt_hr_ult_alteracao
        ) VALUES (
          nextval('public.g_id_prod_com'), $1, $2, $3, 4,
          0, $4, 0, $5,
          0, 0, 0,
          $6, $6, $6, $6,
          $7, $7, $7, 0, $7,
-         CURRENT_DATE, 'SIM', NOW()
+         $8, CURRENT_DATE, 'SIM', NOW()
        )`,
       [
         novoIdProd,
@@ -764,10 +794,20 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
         Number(margemSobreCusto.toFixed(4)),
         custoNum,
         vendaNum,
+        cpFatorCxValor,
       ]
     );
 
-    // 4. Inserir saldo inicial em eq_prod_qtde (Estoque Geral = 1)
+    // 4. Inserir Fator Cx Entrada ('E') e Fator Cx Saída ('S') em eq_prod_fatorcx
+    await client.query(
+      `INSERT INTO public.eq_prod_fatorcx (id_prod_fatorcx, id_prod, id_fatorcx, operacao)
+       VALUES
+         (nextval('public.g_id_prod_fatorcx'), $1, $2, 'E'),
+         (nextval('public.g_id_prod_fatorcx'), $1, $3, 'S')`,
+      [novoIdProd, fatorEntradaId, fatorSaidaId]
+    );
+
+    // 5. Inserir saldo inicial em eq_prod_qtde (Estoque Geral = 1)
     await client.query(
       `INSERT INTO public.eq_prod_qtde (
          id_prod_qtde, id_prod, id_emp, id_tipo_estoque, qtde, qtde_minima, qtde_maxima, dt_hr_ult_alteracao

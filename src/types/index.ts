@@ -49,6 +49,12 @@ export interface NcmItem {
   descricao: string;
 }
 
+export interface FatorCxItem {
+  id: string;
+  sigla: string;
+  fator: number;
+}
+
 export interface EanLookupResult {
   sucesso: boolean;
   encontradoOnline: boolean;
@@ -64,11 +70,14 @@ export interface EanLookupResult {
   idUnid: string;
   idDpto: string;
   idGradeTrib: string;
+  idFatorCxEntrada?: string;
+  idFatorCxSaida?: string;
   ncm: NcmItem | null;
   produtoReferenciaMesmoFabricante?: string | null;
   catalogos: {
     unidades: Array<{ id: string; sigla: string; descricao: string }>;
     departamentos: Array<{ id: string; descricao: string }>;
+    fatoresCx?: FatorCxItem[];
   };
 }
 
@@ -84,6 +93,8 @@ export interface NovoProdutoPayload {
   marcaNome: string;
   idNcm: string;
   idGradeTrib: string;
+  idFatorCxEntrada: string;
+  idFatorCxSaida: string;
   precoCusto: number;
   precoVenda: number;
   estoqueInicial: number;

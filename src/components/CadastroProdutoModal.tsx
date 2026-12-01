@@ -44,6 +44,8 @@ export const CadastroProdutoModal: React.FC<Props> = ({
   const [idUnid, setIdUnid] = useState('1');
   const [idDpto, setIdDpto] = useState('1');
   const [idGradeTrib, setIdGradeTrib] = useState('230');
+  const [idFatorCxEntrada, setIdFatorCxEntrada] = useState('1');
+  const [idFatorCxSaida, setIdFatorCxSaida] = useState('1');
 
   const [ncmSelecionado, setNcmSelecionado] = useState<NcmItem | null>(null);
   const [buscaNcmAberta, setBuscaNcmAberta] = useState(false);
@@ -68,6 +70,8 @@ export const CadastroProdutoModal: React.FC<Props> = ({
       setIdUnid(dadosIniciais.idUnid || '1');
       setIdDpto(dadosIniciais.idDpto || '1');
       setIdGradeTrib(dadosIniciais.idGradeTrib || '230');
+      setIdFatorCxEntrada(dadosIniciais.idFatorCxEntrada || '1');
+      setIdFatorCxSaida(dadosIniciais.idFatorCxSaida || '1');
       setNcmSelecionado(dadosIniciais.ncm || null);
       setPrecoCusto('');
       setPrecoVenda('');
@@ -134,6 +138,8 @@ export const CadastroProdutoModal: React.FC<Props> = ({
         marcaNome: marcaNome.trim().toUpperCase() || 'GERAL',
         idNcm: ncmSelecionado?.id || '19286',
         idGradeTrib,
+        idFatorCxEntrada,
+        idFatorCxSaida,
         precoCusto: custoNum,
         precoVenda: vendaNum,
         estoqueInicial: qtdeNum,
@@ -158,6 +164,15 @@ export const CadastroProdutoModal: React.FC<Props> = ({
 
   const departamentos = dadosIniciais?.catalogos?.departamentos || [
     { id: '1', descricao: 'GERAL' },
+  ];
+
+  const fatoresCx = dadosIniciais?.catalogos?.fatoresCx || [
+    { id: '1', sigla: '01', fator: 1 },
+    { id: '2', sigla: '06', fator: 6 },
+    { id: '3', sigla: '10', fator: 10 },
+    { id: '4', sigla: '12', fator: 12 },
+    { id: '9', sigla: '24', fator: 24 },
+    { id: '15', sigla: '50', fator: 50 },
   ];
 
   return (
@@ -298,6 +313,49 @@ export const CadastroProdutoModal: React.FC<Props> = ({
                 );
               })}
             </ScrollView>
+          </View>
+
+          {/* Fator Cx Entrada e Fator Cx Saída (padrão 01) */}
+          <View style={styles.rowTwo}>
+            <View style={[styles.fieldGroup, { flex: 1 }]}>
+              <Text style={styles.label}>Fator Cx Entrada</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow}>
+                {fatoresCx.map((f) => {
+                  const ativo = idFatorCxEntrada === f.id;
+                  return (
+                    <TouchableOpacity
+                      key={`ent-${f.id}`}
+                      style={[styles.chip, ativo && styles.chipAtivo]}
+                      onPress={() => setIdFatorCxEntrada(f.id)}
+                    >
+                      <Text style={[styles.chipText, ativo && styles.chipTextAtivo]}>
+                        {f.sigla}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
+
+            <View style={[styles.fieldGroup, { flex: 1 }]}>
+              <Text style={styles.label}>Fator Cx Saída</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipsRow}>
+                {fatoresCx.map((f) => {
+                  const ativo = idFatorCxSaida === f.id;
+                  return (
+                    <TouchableOpacity
+                      key={`sai-${f.id}`}
+                      style={[styles.chip, ativo && styles.chipAtivo]}
+                      onPress={() => setIdFatorCxSaida(f.id)}
+                    >
+                      <Text style={[styles.chipText, ativo && styles.chipTextAtivo]}>
+                        {f.sigla}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            </View>
           </View>
 
           {/* NCM Fiscal */}

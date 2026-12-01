@@ -129,10 +129,13 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         idUnid: '1',
         idDpto: '1',
         idGradeTrib: '230',
+        idFatorCxEntrada: '1',
+        idFatorCxSaida: '1',
         ncm: null,
         catalogos: {
           unidades: [{ id: '1', sigla: 'UN', descricao: 'UNIDADE' }],
           departamentos: [{ id: '1', descricao: 'GERAL' }],
+          fatoresCx: [{ id: '1', sigla: '01', fator: 1 }],
         },
       });
       setModalCadastro(true);

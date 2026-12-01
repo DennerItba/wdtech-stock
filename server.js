@@ -325,6 +325,52 @@ app.get('/cert/wdtech-ca.crt', (req, res) => {
   return res.sendFile(caPath);
 });
 
+// Download do Perfil Apple (.mobileconfig) para confiar no HTTPS local no iOS/iPadOS
+app.get('/cert/wdtech.mobileconfig', (req, res) => {
+  const profilePath = path.join(__dirname, 'cert', 'wdtech.mobileconfig');
+  if (!fs.existsSync(profilePath)) {
+    return res.status(404).send('Perfil iOS não encontrado.');
+  }
+  res.setHeader('Content-Type', 'application/x-apple-aspen-config');
+  res.setHeader('Content-Disposition', 'attachment; filename="wdtech.mobileconfig"');
+  return res.sendFile(profilePath);
+});
+
+// Página guiada para liberar o certificado HTTPS local no iPhone/Safari sem avisos
+app.get('/certificado', (req, res) => {
+  const host = (req.headers.host || '192.168.1.11:3000').split(':')[0];
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Liberar HTTPS Seguro no iPhone - WDTECH Stock</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #F4F5F7; color: #172B4D; margin: 0; padding: 20px; }
+    .card { max-width: 460px; margin: 0 auto; background: #fff; border-radius: 14px; padding: 22px; box-shadow: 0 4px 14px rgba(0,0,0,0.08); }
+    h1 { font-size: 20px; color: #0747A6; margin-top: 0; }
+    .step { background: #F4F5F7; border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; font-size: 14px; line-height: 1.45; }
+    .btn { display: block; text-align: center; background: #0052cc; color: #fff; font-weight: 700; text-decoration: none; padding: 14px; border-radius: 10px; margin: 14px 0; font-size: 15px; }
+    .btn-green { background: #00875A; }
+    .note { font-size: 12px; color: #5E6C84; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Liberar Certificado Seguro no iPhone</h1>
+    <p style="font-size:14px;color:#42526E;">Para o Safari reconhecer o servidor interno (<b>${host}</b>) como conexão privada sem nenhum aviso de segurança e liberar a câmera ao vivo:</p>
+    <a class="btn" href="/cert/wdtech.mobileconfig">1. Baixar Certificado WDTECH (iPhone)</a>
+    <div class="step"><b>Passo 1:</b> Toque no botão azul acima e clique em <b>Permitir</b> quando o iPhone pedir para baixar o perfil.</div>
+    <div class="step"><b>Passo 2:</b> Abra <b>Ajustes → Geral → VPN e Gerenciamento de Dispositivos</b> (ou <i>Perfil Baixado</i> no topo de Ajustes) e toque em <b>Instalar</b> em <i>WDTECH Stock - Certificado HTTPS</i>.</div>
+    <div class="step"><b>Passo 3:</b> Vá em <b>Ajustes → Geral → Sobre → Ajustes de Confiança de Certificado</b> e ative a chave ao lado de <b>WDTECH Stock Local CA</b>.</div>
+    <a class="btn btn-green" href="https://${host}:3443">Abrir WDTECH Stock em HTTPS Seguro</a>
+    <p class="note">Após ativar uma única vez, o cadeado funciona sem avisos em toda a rede Wi-Fi da loja.</p>
+  </div>
+</body>
+</html>`);
+});
+
 // Arquivos estáticos do app (sem cache em index.html para evitar bundle antigo no celular)
 const distPath = path.join(__dirname, 'dist');
 app.use(

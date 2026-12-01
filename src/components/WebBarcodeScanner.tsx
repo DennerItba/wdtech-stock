@@ -354,6 +354,12 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
     }
   };
 
+  const abrirInstalacaoCertificado = () => {
+    if (typeof window !== 'undefined') {
+      window.location.href = '/certificado';
+    }
+  };
+
   return (
     <View style={styles.container}>
       {/* Input nativo oculto para captura direta da câmera (funciona em HTTP e HTTPS no iOS/Android) */}
@@ -433,9 +439,14 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
             )}
 
             {!isHttpsOrLocalhost && (
-              <Text style={styles.dicaHttps}>
-                No iPhone ao abrir HTTPS pela 1ª vez: toque em "Mostrar Detalhes" → "Visitar este site".
-              </Text>
+              <TouchableOpacity
+                style={[styles.btnFecharErro, { marginBottom: 10 }]}
+                onPress={abrirInstalacaoCertificado}
+              >
+                <Text style={styles.btnFecharErroTexto}>
+                  Instalar Certificado no iPhone (Sem Aviso)
+                </Text>
+              </TouchableOpacity>
             )}
 
             <TouchableOpacity style={styles.btnFecharErro} onPress={onFechar}>

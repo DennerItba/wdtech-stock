@@ -182,4 +182,22 @@ export const ApiService = {
     }
     return await resp.json();
   },
+
+  async verificarVersaoServidor(): Promise<{
+    version: string;
+    bundleHash: string;
+    buildId: string;
+    updatedAt: string;
+  } | null> {
+    try {
+      const base = await getApiBaseUrl();
+      const resp = await fetch(`${base}/api/app/version?_t=${Date.now()}`, {
+        cache: 'no-store',
+      });
+      if (!resp.ok) return null;
+      return await resp.json();
+    } catch {
+      return null;
+    }
+  },
 };

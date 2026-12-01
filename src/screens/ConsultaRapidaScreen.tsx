@@ -81,6 +81,96 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [jaInstalado, setJaInstalado] = useState(false);
   const [apkDisponivel, setApkDisponivel] = useState(false);
 
+  // Verificação automática de nova versão no servidor ("Nova versão Atualizar!" SIM ou NÃO)
+  const [modalAtualizacao, setModalAtualizacao] = useState(false);
+  const [novaVersaoInfo, setNovaVersaoInfo] = useState<{ version: string; buildId: string } | null>(null);
+  const [versaoIgnorada, setVersaoIgnorada] = useState<string | null>(null);
+  const [atualizandoApp, setAtualizandoApp] = useState(false);
+
+  useEffect(() => {
+    const APP_VERSION = '1.0.1';
+
+    let clientBundleHash = '';
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      const scriptEl = document.querySelector('script[src*="/_expo/static/js/web/index-"]');
+      const src = scriptEl?.getAttribute('src') || '';
+      const match = src.match(/index-([a-f0-9]+)\.js/i);
+      if (match && match[1]) {
+        clientBundleHash = match[1];
+      }
+    }
+
+    const checarVersao = async () => {
+      const srv = await ApiService.verificarVersaoServidor();
+      if (!srv || !srv.buildId) return;
+
+      const temAtualizacaoWeb =
+        Platform.OS === 'web' &&
+        ((clientBundleHash && srv.bundleHash && srv.bundleHash !== 'base' && srv.bundleHash !== clientBundleHash) ||
+          srv.version !== APP_VERSION);
+
+      const temAtualizacaoNativa = Platform.OS !== 'web' && srv.version !== APP_VERSION;
+
+      if ((temAtualizacaoWeb || temAtualizacaoNativa) && versaoIgnorada !== srv.buildId) {
+        setNovaVersaoInfo({ version: srv.version, buildId: srv.buildId });
+        setModalAtualizacao(true);
+      }
+    };
+
+    checarVersao();
+    const timer = setInterval(checarVersao, 30000);
+
+    const onVisChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checarVersao();
+      }
+    };
+    if (Platform.OS === 'web' && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisChange);
+    }
+
+    return () => {
+      clearInterval(timer);
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisChange);
+      }
+    };
+  }, [versaoIgnorada]);
+
+  const confirmarAtualizarVersao = async () => {
+    setAtualizandoApp(true);
+    try {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+        const cleanUrl = window.location.origin + window.location.pathname;
+        window.location.replace(`${cleanUrl}?atualizado=${Date.now()}`);
+      } else {
+        setModalAtualizacao(false);
+        setModalInstalar(true);
+      }
+    } catch {
+      if (typeof window !== 'undefined') {
+        window.location.reload();
+      }
+    } finally {
+      setAtualizandoApp(false);
+    }
+  };
+
+  const ignorarAtualizacao = () => {
+    if (novaVersaoInfo?.buildId) {
+      setVersaoIgnorada(novaVersaoInfo.buildId);
+    }
+    setModalAtualizacao(false);
+  };
+
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
 
@@ -714,6 +804,53 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
             >
               <Text style={styles.btnNaoTexto}>Fechar</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Aviso de Nova Versão ("Nova versão Atualizar!" SIM ou NÃO) */}
+      <Modal
+        visible={modalAtualizacao}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={ignorarAtualizacao}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalNaoCadContent}>
+            <View style={[styles.warnBadge, { backgroundColor: '#DEEBFF' }]}>
+              <Download size={36} color="#0052cc" />
+            </View>
+            <Text style={[styles.modalNaoCadTitulo, { color: '#0747A6' }]}>
+              Nova versão Atualizar!
+            </Text>
+            {novaVersaoInfo?.version ? (
+              <Text style={styles.modalNaoCadCodigo}>
+                Versão disponível: {novaVersaoInfo.version}
+              </Text>
+            ) : null}
+            <Text style={styles.modalNaoCadPergunta}>
+              Deseja atualizar o aplicativo agora?
+            </Text>
+
+            {atualizandoApp ? (
+              <View style={styles.buscandoOnlineBox}>
+                <ActivityIndicator color="#0052cc" size="small" />
+                <Text style={styles.buscandoOnlineText}>Atualizando versão...</Text>
+              </View>
+            ) : (
+              <View style={styles.modalNaoCadAcoes}>
+                <TouchableOpacity style={styles.btnNao} onPress={ignorarAtualizacao}>
+                  <Text style={styles.btnNaoTexto}>NÃO</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.btnSim, { backgroundColor: '#0052cc' }]}
+                  onPress={confirmarAtualizarVersao}
+                >
+                  <Download size={18} color="#FFFFFF" />
+                  <Text style={styles.btnSimTexto}>SIM</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         </View>
       </Modal>

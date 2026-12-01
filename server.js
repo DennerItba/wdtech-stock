@@ -986,12 +986,23 @@ app.post('/api/estoque/zerar', async (req, res) => {
       });
     }
 
-    const backupDir = path.join(__dirname, 'backups');
-    fs.mkdirSync(backupDir, { recursive: true });
+    const externalBackupDir = 'D:\\WDTECH-Stock - contagem nereus\\backups_zeragem';
+    let backupDir = path.join(__dirname, 'backups');
+    try {
+      if (fs.existsSync('D:\\')) {
+        fs.mkdirSync(externalBackupDir, { recursive: true });
+        backupDir = externalBackupDir;
+      } else {
+        fs.mkdirSync(backupDir, { recursive: true });
+      }
+    } catch {
+      fs.mkdirSync(backupDir, { recursive: true });
+    }
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupArquivo = `estoque_emp${empId}_${stamp}.json`;
+    const backupNome = `estoque_emp${empId}_${stamp}.json`;
+    const backupArquivo = path.join(backupDir, backupNome);
     fs.writeFileSync(
-      path.join(backupDir, backupArquivo),
+      backupArquivo,
       JSON.stringify(
         {
           dataHora: new Date().toISOString(),
@@ -1100,6 +1111,39 @@ app.get('/certificado', (req, res) => {
   </div>
 </body>
 </html>`);
+});
+
+// Controle dinâmico de versão do aplicativo (detecta novas compilações automaticamente)
+function getServerAppVersion() {
+  let version = '1.0.1';
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    if (pkg.version) version = pkg.version;
+  } catch {}
+
+  let bundleHash = 'base';
+  let updatedAt = new Date().toISOString();
+  try {
+    const indexPath = path.join(__dirname, 'dist', 'index.html');
+    const html = fs.readFileSync(indexPath, 'utf8');
+    const stat = fs.statSync(indexPath);
+    updatedAt = stat.mtime.toISOString();
+    const match = html.match(/\/_expo\/static\/js\/web\/index-([a-f0-9]+)\.js/i);
+    if (match && match[1]) {
+      bundleHash = match[1];
+    }
+  } catch {}
+
+  return {
+    version,
+    bundleHash,
+    buildId: `${version}-${bundleHash}`,
+    updatedAt,
+  };
+}
+
+app.get('/api/app/version', (req, res) => {
+  return res.json(getServerAppVersion());
 });
 
 // Informações de instalação disponíveis (PWA + APK se compilado em ./downloads/wdtech-stock.apk)

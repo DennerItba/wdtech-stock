@@ -41,3 +41,4 @@ backups/
 # generated native folders
 /ios
 /android
+downloads/*.apk

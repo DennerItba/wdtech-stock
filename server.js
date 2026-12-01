@@ -1188,7 +1188,7 @@ app.get('/instalar', (req, res) => {
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #F4F5F7; color: #172B4D; margin: 0; padding: 20px; }
     .card { max-width: 480px; margin: 0 auto 16px; background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 4px 14px rgba(0,0,0,0.08); }
     .head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
-    .head img { width: 56px; height: 56px; border-radius: 12px; }
+    .head img { width: 64px; height: 64px; border-radius: 50%; border: 2px solid #0052cc; background: #050914; }
     h1 { font-size: 20px; color: #0747A6; margin: 0; }
     h2 { font-size: 16px; color: #172B4D; margin: 0 0 10px; }
     .step { background: #F4F5F7; border-radius: 10px; padding: 11px 14px; margin-bottom: 10px; font-size: 14px; line-height: 1.45; }

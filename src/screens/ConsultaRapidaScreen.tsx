@@ -10,6 +10,7 @@ import {
   Modal,
   Alert,
   Platform,
+  Image,
 } from 'react-native';
 import {
   Camera,
@@ -34,6 +35,8 @@ import { UniversalBarcodeScanner } from '../components/UniversalBarcodeScanner';
 import { CadastroProdutoModal } from '../components/CadastroProdutoModal';
 import { playBeep, unlockAudio } from '../utils/sound';
 import { formatarQuantidadeAnsg, parseQuantidadeInput } from '../utils/numberFormat';
+
+const wdtechLogo = require('../../assets/wdtech-logo.png');
 
 interface Props {
   onAbrirConfig: () => void;
@@ -90,7 +93,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [atualizandoApp, setAtualizandoApp] = useState(false);
 
   useEffect(() => {
-    const APP_VERSION = '1.0.1';
+    const APP_VERSION = '1.0.2';
 
     let clientBundleHash = '';
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -429,8 +432,11 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
       {/* Topo / Header */}
       <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <Text style={styles.headerTitle}>WDTECH STOCK</Text>
-          <Text style={styles.headerSubtitle}>Consulta Rápida de Estoque</Text>
+          <Image source={wdtechLogo} style={styles.headerLogo} resizeMode="cover" />
+          <View style={styles.headerBrandText}>
+            <Text style={styles.headerTitle}>WDTECH STOCK</Text>
+            <Text style={styles.headerSubtitle}>Consulta Rápida de Estoque</Text>
+          </View>
         </View>
         <View style={styles.headerRight}>
           {Platform.OS === 'web' && !jaInstalado && (
@@ -500,6 +506,18 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         {erroMsg && (
           <View style={styles.errorBox}>
             <Text style={styles.errorText}>{erroMsg}</Text>
+          </View>
+        )}
+
+        {/* Destaque com a Logo Principal da WDTECH quando nenhum produto está aberto */}
+        {!produto && !erroMsg && !carregando && (
+          <View style={styles.brandCard}>
+            <Image source={wdtechLogo} style={styles.brandLogo} resizeMode="cover" />
+            <Text style={styles.brandTitle}>WDTECH</Text>
+            <Text style={styles.brandTagline}>A tecnologia em suas mãos.</Text>
+            <Text style={styles.brandHint}>
+              Bipe com a câmera ou digite o código EAN para consultar e auditar o estoque
+            </Text>
           </View>
         )}
 
@@ -753,9 +771,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalNaoCadContent}>
-            <View style={[styles.warnBadge, { backgroundColor: '#DEEBFF' }]}>
-              <Smartphone size={36} color="#0747A6" />
-            </View>
+            <Image source={wdtechLogo} style={styles.modalLogo} resizeMode="cover" />
             <Text style={[styles.modalNaoCadTitulo, { color: '#0747A6' }]}>
               Instalar WDTECH Stock
             </Text>
@@ -891,6 +907,20 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   headerLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  headerLogo: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1.5,
+    borderColor: 'rgba(120, 210, 255, 0.75)',
+    backgroundColor: '#050914',
+  },
+  headerBrandText: {
     flex: 1,
   },
   headerTitle: {
@@ -1336,5 +1366,50 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#42526E',
     lineHeight: 18,
+  },
+  brandCard: {
+    backgroundColor: '#050914',
+    borderRadius: 16,
+    paddingVertical: 24,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    marginTop: 8,
+    elevation: 3,
+    borderWidth: 1,
+    borderColor: '#1E3A8A',
+  },
+  brandLogo: {
+    width: 148,
+    height: 148,
+    borderRadius: 74,
+    marginBottom: 12,
+  },
+  brandTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#FFFFFF',
+    letterSpacing: 2,
+  },
+  brandTagline: {
+    fontSize: 12,
+    color: '#93C5FD',
+    marginTop: 4,
+    letterSpacing: 0.8,
+  },
+  brandHint: {
+    fontSize: 12,
+    color: '#CBD5E1',
+    textAlign: 'center',
+    marginTop: 12,
+    lineHeight: 18,
+  },
+  modalLogo: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    marginBottom: 12,
+    borderWidth: 2,
+    borderColor: '#0052cc',
+    backgroundColor: '#050914',
   },
 });

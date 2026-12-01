@@ -2,9 +2,14 @@
   "expo": {
     "name": "WDTECH Stock",
     "slug": "wdtech-stock",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#050914"
+    },
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
@@ -17,7 +22,7 @@
         "INTERNET"
       ],
       "adaptiveIcon": {
-        "backgroundColor": "#0747A6",
+        "backgroundColor": "#050914",
         "foregroundImage": "./assets/android-icon-foreground.png"
       }
     },

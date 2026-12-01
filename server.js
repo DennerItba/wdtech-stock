@@ -1,6 +1,9 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const { Pool } = require('pg');
 
 const app = express();
@@ -16,6 +19,7 @@ app.use('/api', (req, res, next) => {
 });
 
 const PORT = 3000;
+const HTTPS_PORT = 3443;
 
 const pool = new Pool({
   host: '127.0.0.1',
@@ -310,6 +314,17 @@ app.post('/api/auditoria', async (req, res) => {
   }
 });
 
+// Download opcional do Certificado Raiz local para iOS/Android
+app.get('/cert/wdtech-ca.crt', (req, res) => {
+  const caPath = path.join(__dirname, 'cert', 'wdtech-ca.crt');
+  if (!fs.existsSync(caPath)) {
+    return res.status(404).send('Certificado não encontrado.');
+  }
+  res.setHeader('Content-Type', 'application/x-x509-ca-cert');
+  res.setHeader('Content-Disposition', 'attachment; filename="wdtech-ca.crt"');
+  return res.sendFile(caPath);
+});
+
 // Arquivos estáticos do app (sem cache em index.html para evitar bundle antigo no celular)
 const distPath = path.join(__dirname, 'dist');
 app.use(
@@ -331,6 +346,20 @@ app.use((req, res, next) => {
   next();
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`🚀 Servidor Unificado Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
+http.createServer(app).listen(PORT, '0.0.0.0', () => {
+  console.log(`🚀 Servidor HTTP Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
 });
+
+const keyPath = path.join(__dirname, 'cert', 'server.key');
+const certPath = path.join(__dirname, 'cert', 'server.crt');
+if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
+  const tlsOptions = {
+    key: fs.readFileSync(keyPath),
+    cert: fs.readFileSync(certPath),
+  };
+  https.createServer(tlsOptions, app).listen(HTTPS_PORT, '0.0.0.0', () => {
+    console.log(`🔒 Servidor HTTPS Ativo na porta ${HTTPS_PORT} (Câmera Ao Vivo iOS/Android)`);
+  });
+} else {
+  console.warn('⚠️ Certificados TLS não encontrados em ./cert; apenas HTTP ativo.');
+}

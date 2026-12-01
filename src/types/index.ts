@@ -42,3 +42,51 @@ export interface ItemAuditoria {
   usuario: string;
   status: 'PENDENTE' | 'ENVIADO' | 'ERRO';
 }
+
+export interface NcmItem {
+  id: string;
+  codigo: string;
+  descricao: string;
+}
+
+export interface EanLookupResult {
+  sucesso: boolean;
+  encontradoOnline: boolean;
+  fonte: string;
+  ean: string;
+  descricao: string;
+  marca: string;
+  idMarca: string;
+  categoria?: string;
+  quantidadeTexto?: string;
+  peso: number;
+  imagemUrl?: string;
+  idUnid: string;
+  idDpto: string;
+  idGradeTrib: string;
+  ncm: NcmItem | null;
+  produtoReferenciaMesmoFabricante?: string | null;
+  catalogos: {
+    unidades: Array<{ id: string; sigla: string; descricao: string }>;
+    departamentos: Array<{ id: string; descricao: string }>;
+  };
+}
+
+export interface NovoProdutoPayload {
+  ean: string;
+  descricao: string;
+  descricaor?: string;
+  cdAuxiliar?: string;
+  referencia?: string;
+  idUnid: string;
+  idDpto: string;
+  idMarca: string;
+  marcaNome: string;
+  idNcm: string;
+  idGradeTrib: string;
+  precoCusto: number;
+  precoVenda: number;
+  estoqueInicial: number;
+  peso: number;
+  empresaId: string;
+}

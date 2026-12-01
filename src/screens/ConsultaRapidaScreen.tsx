@@ -20,52 +20,30 @@ import {
   X,
   Package,
   Layers,
+  AlertTriangle,
+  PackagePlus,
 } from 'lucide-react-native';
-import { ProdutoEstoque, ConfiguracaoServidor } from '../types';
+import { ProdutoEstoque, ServerConfig, EanLookupResult } from '../types';
 import { ApiService } from '../services/api';
 import { StorageService } from '../services/storage';
 import { UniversalBarcodeScanner } from '../components/UniversalBarcodeScanner';
+import { CadastroProdutoModal } from '../components/CadastroProdutoModal';
 import { playBeep, unlockAudio } from '../utils/sound';
+import { formatarQuantidadeAnsg, parseQuantidadeInput } from '../utils/numberFormat';
 
 interface Props {
   onAbrirConfig: () => void;
-}
-
-// Converte entrada decimal PT-BR ou EN sem perder casas decimais
-function parseQuantidadeInput(val: number | string): number {
-  if (val === undefined || val === null || val === '') return NaN;
-  if (typeof val === 'number') return val;
-  const trimmed = val.trim();
-  if (!trimmed) return NaN;
-  if (trimmed.includes(',')) {
-    return parseFloat(trimmed.replace(/\./g, '').replace(',', '.'));
-  }
-  const dots = (trimmed.match(/\./g) || []).length;
-  if (dots > 1) {
-    return parseFloat(trimmed.replace(/\./g, ''));
-  }
-  return parseFloat(trimmed);
-}
-
-// Formatação idêntica ao domínio dm_qtde do ANSG (3 casas decimais)
-function formatarQuantidadeAnsg(val: number | string): string {
-  if (val === undefined || val === null || val === '') return '0,000';
-  const num = parseQuantidadeInput(val);
-  if (isNaN(num)) return '0,000';
-  return num.toLocaleString('pt-BR', {
-    minimumFractionDigits: 3,
-    maximumFractionDigits: 3,
-  });
 }
 
 export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [codigoInput, setCodigoInput] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [cameraAtiva, setCameraAtiva] = useState(false);
-  const [config, setConfig] = useState<ConfiguracaoServidor>({
+  const [config, setConfig] = useState<ServerConfig>({
     servidorIp: '192.168.1.11',
-    servidorPorta: '3000',
+    porta: '3000',
     empresaId: '1',
+    empresaNome: '1 - DAMI EMBALAGENS',
     nomeBanco: 'ansg',
   });
 
@@ -77,6 +55,13 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [qtdAuditoria, setQtdAuditoria] = useState('');
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
+  // Modal de Produto Não Cadastrado + Cadastro Automático por EAN
+  const [modalNaoCadastrado, setModalNaoCadastrado] = useState(false);
+  const [eanNaoEncontrado, setEanNaoEncontrado] = useState('');
+  const [buscandoDadosEan, setBuscandoDadosEan] = useState(false);
+  const [modalCadastro, setModalCadastro] = useState(false);
+  const [dadosLookupEan, setDadosLookupEan] = useState<EanLookupResult | null>(null);
+
   // Modal de Feedback de Sucesso
   const [modalSucesso, setModalSucesso] = useState(false);
   const [msgSucesso, setMsgSucesso] = useState('');
@@ -85,8 +70,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     StorageService.obterConfig().then((cfg) => {
       setConfig({
         servidorIp: cfg.servidorIp || '192.168.1.11',
-        servidorPorta: '3000',
+        porta: '3000',
         empresaId: cfg.empresaId || '1',
+        empresaNome: cfg.empresaNome || '1 - DAMI EMBALAGENS',
         nomeBanco: cfg.nomeBanco || 'ansg',
       });
     });
@@ -110,7 +96,8 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         setProduto(prod);
       } else {
         playBeep('error');
-        setErroMsg(`Produto com código/EAN "${termo}" não encontrado no banco ansg.`);
+        setEanNaoEncontrado(termo);
+        setModalNaoCadastrado(true);
       }
     } catch (err: any) {
       playBeep('error');
@@ -118,6 +105,49 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     } finally {
       setCarregando(false);
     }
+  };
+
+  const iniciarCadastroPorEan = async () => {
+    const targetEan = eanNaoEncontrado.trim();
+    setBuscandoDadosEan(true);
+    try {
+      const lookup = await ApiService.buscarDadosOnlinePorEan(targetEan);
+      setModalNaoCadastrado(false);
+      setDadosLookupEan(lookup);
+      setModalCadastro(true);
+    } catch (err: any) {
+      setModalNaoCadastrado(false);
+      setDadosLookupEan({
+        sucesso: true,
+        encontradoOnline: false,
+        fonte: 'Cadastro Manual ANSG',
+        ean: targetEan,
+        descricao: '',
+        marca: 'GERAL',
+        idMarca: '1',
+        peso: 0,
+        idUnid: '1',
+        idDpto: '1',
+        idGradeTrib: '230',
+        ncm: null,
+        catalogos: {
+          unidades: [{ id: '1', sigla: 'UN', descricao: 'UNIDADE' }],
+          departamentos: [{ id: '1', descricao: 'GERAL' }],
+        },
+      });
+      setModalCadastro(true);
+    } finally {
+      setBuscandoDadosEan(false);
+    }
+  };
+
+  const handleProdutoCadastrado = (novoProd: ProdutoEstoque, mensagem: string) => {
+    setModalCadastro(false);
+    setProduto(novoProd);
+    setCodigoInput(novoProd.ean || novoProd.codigo);
+    setErroMsg(null);
+    setMsgSucesso(mensagem);
+    setModalSucesso(true);
   };
 
   const abrirScanner = () => {
@@ -390,6 +420,60 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
           </View>
         </View>
       </Modal>
+
+      {/* Modal de Produto Não Cadastrado -> SIM ou NÃO */}
+      <Modal
+        visible={modalNaoCadastrado}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => !buscandoDadosEan && setModalNaoCadastrado(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalNaoCadContent}>
+            <View style={styles.warnBadge}>
+              <AlertTriangle size={38} color="#FF8B00" />
+            </View>
+            <Text style={styles.modalNaoCadTitulo}>Produto não cadastrado!!</Text>
+            <Text style={styles.modalNaoCadCodigo}>Código / EAN: {eanNaoEncontrado}</Text>
+            <Text style={styles.modalNaoCadPergunta}>
+              Deseja fazer o cadastro deste produto?
+            </Text>
+
+            {buscandoDadosEan ? (
+              <View style={styles.buscandoOnlineBox}>
+                <ActivityIndicator color="#0052cc" size="small" />
+                <Text style={styles.buscandoOnlineText}>
+                  Buscando todas as informações pelo EAN...
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.modalNaoCadAcoes}>
+                <TouchableOpacity
+                  style={styles.btnNao}
+                  onPress={() => setModalNaoCadastrado(false)}
+                >
+                  <Text style={styles.btnNaoTexto}>NÃO</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.btnSim}
+                  onPress={iniciarCadastroPorEan}
+                >
+                  <PackagePlus size={18} color="#FFFFFF" />
+                  <Text style={styles.btnSimTexto}>SIM</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal Completo de Cadastro por EAN */}
+      <CadastroProdutoModal
+        visible={modalCadastro}
+        dadosIniciais={dadosLookupEan}
+        onFechar={() => setModalCadastro(false)}
+        onProdutoCadastrado={handleProdutoCadastrado}
+      />
 
       {/* Modal do Leitor de Câmera */}
       <Modal
@@ -710,6 +794,91 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   btnProximoProdutoTexto: {
+    color: '#FFFFFF',
+    fontWeight: 'bold',
+    fontSize: 15,
+  },
+  modalNaoCadContent: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 24,
+    alignItems: 'center',
+    elevation: 6,
+    marginHorizontal: 10,
+  },
+  warnBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: '#FFFAE6',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  modalNaoCadTitulo: {
+    fontSize: 20,
+    fontWeight: 'bold',
+    color: '#BF2600',
+    marginBottom: 6,
+    textAlign: 'center',
+  },
+  modalNaoCadCodigo: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#5E6C84',
+    backgroundColor: '#F4F5F7',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 6,
+    marginBottom: 12,
+  },
+  modalNaoCadPergunta: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#172B4D',
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  buscandoOnlineBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 12,
+  },
+  buscandoOnlineText: {
+    fontSize: 14,
+    color: '#0052cc',
+    fontWeight: '600',
+  },
+  modalNaoCadAcoes: {
+    flexDirection: 'row',
+    gap: 12,
+    width: '100%',
+  },
+  btnNao: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 8,
+    backgroundColor: '#EBECF0',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnNaoTexto: {
+    color: '#42526E',
+    fontWeight: 'bold',
+    fontSize: 15,
+  },
+  btnSim: {
+    flex: 1,
+    paddingVertical: 13,
+    borderRadius: 8,
+    backgroundColor: '#00875A',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  btnSimTexto: {
     color: '#FFFFFF',
     fontWeight: 'bold',
     fontSize: 15,

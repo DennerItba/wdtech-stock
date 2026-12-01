@@ -1,4 +1,10 @@
-import { ProdutoEstoque, ItemAuditoria } from '../types';
+import {
+  ProdutoEstoque,
+  ItemAuditoria,
+  EanLookupResult,
+  NcmItem,
+  NovoProdutoPayload,
+} from '../types';
 import { StorageService } from './storage';
 
 export const ApiService = {
@@ -64,6 +70,46 @@ export const ApiService = {
         quantidadeInformada: item.quantidadeInformada,
         empresaId: config.empresaId || '1',
         banco: config.nomeBanco || 'ansg',
+      }),
+    });
+
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `Erro HTTP ${resp.status}`);
+    }
+
+    return await resp.json();
+  },
+
+  async buscarDadosOnlinePorEan(ean: string): Promise<EanLookupResult> {
+    const config = await StorageService.obterConfig();
+    const cleanEan = encodeURIComponent(ean.trim());
+    const url = `/api/ean/lookup/${cleanEan}?empresa=${encodeURIComponent(config.empresaId || '1')}`;
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `Erro HTTP ${resp.status}`);
+    }
+    return await resp.json();
+  },
+
+  async buscarNcms(termo: string): Promise<NcmItem[]> {
+    const url = `/api/ncm/buscar?q=${encodeURIComponent(termo.trim())}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return [];
+    return await resp.json();
+  },
+
+  async cadastrarProduto(
+    payload: Omit<NovoProdutoPayload, 'empresaId'>
+  ): Promise<{ sucesso: boolean; mensagem: string; produto: ProdutoEstoque }> {
+    const config = await StorageService.obterConfig();
+    const resp = await fetch('/api/produtos/cadastrar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        empresaId: config.empresaId || '1',
       }),
     });
 

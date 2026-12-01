@@ -314,6 +314,524 @@ app.post('/api/auditoria', async (req, res) => {
   }
 });
 
+// Helper HTTP GET JSON com timeout seguro para consulta de EAN online
+function fetchExternalJson(url, timeoutMs = 9000) {
+  return new Promise((resolve) => {
+    const req = https.get(
+      url,
+      { headers: { 'User-Agent': 'WDTECH-Stock/1.0' }, timeout: timeoutMs },
+      (res) => {
+        let body = '';
+        res.on('data', (chunk) => (body += chunk));
+        res.on('end', () => {
+          try {
+            resolve({ status: res.statusCode, data: JSON.parse(body) });
+          } catch {
+            resolve({ status: res.statusCode, data: null });
+          }
+        });
+      }
+    );
+    req.on('error', () => resolve({ status: 0, data: null }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ status: 0, data: null });
+    });
+  });
+}
+
+function parseWeightAndUnit(rawQuantity, rawUnit, rawWeight) {
+  const combined = `${rawQuantity || ''} ${rawUnit || ''} ${rawWeight || ''}`.toLowerCase();
+  const match = combined.match(/(\d+(?:[.,]\d+)?)\s*(kg|g|gr|l|lt|ml)\b/);
+  let pesoKg = 0;
+  let unidadeSigla = 'UN';
+
+  if (match) {
+    const val = parseFloat(match[1].replace(',', '.'));
+    const unit = match[2];
+    if (!isNaN(val)) {
+      if (unit === 'kg') {
+        pesoKg = val;
+        unidadeSigla = 'KG';
+      } else if (unit === 'g' || unit === 'gr') {
+        pesoKg = val / 1000;
+        unidadeSigla = 'UN';
+      } else if (unit === 'l' || unit === 'lt') {
+        pesoKg = val;
+        unidadeSigla = 'LT';
+      } else if (unit === 'ml') {
+        pesoKg = val / 1000;
+        unidadeSigla = 'UN';
+      }
+    }
+  }
+  return { pesoKg: Number(pesoKg.toFixed(3)), unidadeSigla };
+}
+
+// 4. Busca online de informações do produto por EAN + inteligência GS1 local do ANSG
+app.get('/api/ean/lookup/:ean', async (req, res) => {
+  const ean = (req.params.ean || '').replace(/\D/g, '').trim();
+  const empresaId = parseInt(req.query.empresa || '1', 10);
+
+  if (!ean) {
+    return res.status(400).json({ error: 'Informe um código EAN válido.' });
+  }
+
+  try {
+    const offFields =
+      'fields=product_name,product_name_pt,generic_name,generic_name_pt,brands,categories,quantity,product_quantity,product_quantity_unit,image_front_url,image_url';
+
+    // Dispara consultas online (payload enxuto via fields=) e inteligência local no ANSG em paralelo
+    const [offFood, offProd, offBeauty, upcDb, gs1Match, catalogUnid, catalogDpto, defaultStats] =
+      await Promise.all([
+        fetchExternalJson(`https://world.openfoodfacts.org/api/v2/product/${ean}.json?${offFields}`),
+        fetchExternalJson(`https://world.openproductsfacts.org/api/v2/product/${ean}.json?${offFields}`),
+        fetchExternalJson(`https://world.openbeautyfacts.org/api/v2/product/${ean}.json?${offFields}`),
+        fetchExternalJson(`https://api.upcitemdb.com/prod/trial/lookup?upc=${ean}`),
+        pool.query(
+          `SELECT p.id_dpto_d, p.id_marca, m.descricao AS marca_nome, p.id_ncm,
+                  n.codigo AS ncm_codigo, n.descricao AS ncm_descricao,
+                  p.id_unid_v, u.sigla AS unid_sigla, c.id_grade_trib, p.descricao AS ref_produto
+           FROM public.eq_prod_ean e
+           JOIN public.eq_prod p ON p.id_prod = e.id_prod
+           LEFT JOIN public.eq_marca m ON m.id_marca = p.id_marca
+           LEFT JOIN public.tb_ncm n ON n.id_ncm = p.id_ncm
+           LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
+           LEFT JOIN public.eq_prod_com c ON c.id_prod = p.id_prod AND c.id_emp = $2
+           WHERE LENGTH($1) >= 7 AND LEFT(e.ean13, 8) = LEFT($1, 8)
+           ORDER BY p.id_prod DESC
+           LIMIT 1`,
+          [ean, empresaId]
+        ),
+        pool.query('SELECT id_unid, sigla, descricao FROM public.tb_unid ORDER BY id_unid ASC LIMIT 15'),
+        pool.query(
+          "SELECT id_dpto, descricao FROM public.eq_dpto WHERE tipo = 'DEPTO' ORDER BY id_dpto ASC LIMIT 25"
+        ),
+        pool.query(
+          `SELECT
+             (SELECT id_ncm FROM public.eq_prod GROUP BY id_ncm ORDER BY count(*) DESC LIMIT 1) AS default_ncm,
+             (SELECT id_grade_trib FROM public.eq_prod_com WHERE id_grade_trib IS NOT NULL GROUP BY id_grade_trib ORDER BY count(*) DESC LIMIT 1) AS default_grade_trib`
+        ),
+      ]);
+
+    let descricao = '';
+    let marca = '';
+    let categoria = '';
+    let quantidadeTexto = '';
+    let imagemUrl = '';
+    let peso = 0;
+    let unidadeSugerida = 'UN';
+    let fonte = '';
+
+    // Avalia OpenFoodFacts -> OpenProductsFacts -> OpenBeautyFacts
+    const offCandidates = [
+      { name: 'Open Food Facts', res: offFood },
+      { name: 'Open Products Facts', res: offProd },
+      { name: 'Open Beauty Facts', res: offBeauty },
+    ];
+
+    for (const candidate of offCandidates) {
+      const p = candidate.res?.data?.product;
+      if (candidate.res?.status === 200 && candidate.res?.data?.status === 1 && p) {
+        const rawDesc =
+          p.product_name_pt || p.product_name || p.generic_name_pt || p.generic_name || '';
+        const rawBrand = (p.brands || '').split(',')[0].trim();
+        const rawCat = (p.categories || '').split(',').pop()?.trim() || '';
+        const qtyStr = p.quantity || (p.product_quantity ? `${p.product_quantity} ${p.product_quantity_unit || ''}` : '');
+
+        if (rawDesc) {
+          descricao = `${rawDesc}${qtyStr && !rawDesc.toLowerCase().includes(qtyStr.toLowerCase()) ? ` ${qtyStr}` : ''}`.trim();
+        }
+        marca = rawBrand;
+        categoria = rawCat;
+        quantidadeTexto = qtyStr;
+        imagemUrl = p.image_front_url || p.image_url || '';
+        const parsed = parseWeightAndUnit(p.quantity, p.product_quantity_unit, p.product_quantity);
+        peso = parsed.pesoKg;
+        unidadeSugerida = parsed.unidadeSigla;
+        fonte = candidate.name;
+        break;
+      }
+    }
+
+    // Fallback UPCitemdb se não achou nas bases OpenFacts
+    if (!descricao && upcDb?.status === 200 && Array.isArray(upcDb?.data?.items) && upcDb.data.items.length > 0) {
+      const item = upcDb.data.items[0];
+      descricao = (item.title || item.description || '').trim();
+      marca = (item.brand || '').trim();
+      categoria = (item.category || '').trim();
+      imagemUrl = Array.isArray(item.images) && item.images.length > 0 ? item.images[0] : '';
+      const parsed = parseWeightAndUnit(item.size, '', item.weight);
+      peso = parsed.pesoKg;
+      unidadeSugerida = parsed.unidadeSigla;
+      fonte = 'UPCitemdb';
+    }
+
+    // Normaliza descrição para padrão comercial maiúsculo (limite 100 chars do ANSG)
+    const descricaoNormalizada = descricao
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .slice(0, 100)
+      .trim();
+
+    // Cruzamento inteligente com o banco ANSG (prefixo GS1, marca e NCM)
+    const gs1Row = gs1Match.rows[0] || null;
+    let idMarcaSugerida = gs1Row?.id_marca ? String(gs1Row.id_marca) : '1';
+    let marcaSugeridaNome = marca || gs1Row?.marca_nome || 'GERAL';
+
+    if (marca) {
+      const marcaRes = await pool.query(
+        'SELECT id_marca, descricao FROM public.eq_marca WHERE UPPER(descricao) = UPPER($1) LIMIT 1',
+        [marca.slice(0, 50)]
+      );
+      if (marcaRes.rows.length > 0) {
+        idMarcaSugerida = String(marcaRes.rows[0].id_marca);
+        marcaSugeridaNome = marcaRes.rows[0].descricao;
+      }
+    }
+
+    // NCM sugerido: primeiro prefixo GS1, senão palavra-chave na tb_ncm, senão padrão da loja
+    let ncmInfo = null;
+    if (gs1Row?.id_ncm) {
+      ncmInfo = {
+        id: String(gs1Row.id_ncm),
+        codigo: gs1Row.ncm_codigo,
+        descricao: gs1Row.ncm_descricao,
+      };
+    } else if (descricaoNormalizada) {
+      const firstWord = descricaoNormalizada.split(/\s+/).find((w) => w.length >= 4);
+      if (firstWord) {
+        const ncmSearch = await pool.query(
+          'SELECT id_ncm, codigo, descricao FROM public.tb_ncm WHERE UPPER(descricao) LIKE $1 LIMIT 1',
+          [`%${firstWord}%`]
+        );
+        if (ncmSearch.rows.length > 0) {
+          ncmInfo = {
+            id: String(ncmSearch.rows[0].id_ncm),
+            codigo: ncmSearch.rows[0].codigo,
+            descricao: ncmSearch.rows[0].descricao,
+          };
+        }
+      }
+    }
+
+    if (!ncmInfo) {
+      const fallbackNcmId = defaultStats.rows[0]?.default_ncm || '19286';
+      const fallbackNcm = await pool.query(
+        'SELECT id_ncm, codigo, descricao FROM public.tb_ncm WHERE id_ncm = $1 LIMIT 1',
+        [fallbackNcmId]
+      );
+      if (fallbackNcm.rows.length > 0) {
+        ncmInfo = {
+          id: String(fallbackNcm.rows[0].id_ncm),
+          codigo: fallbackNcm.rows[0].codigo,
+          descricao: fallbackNcm.rows[0].descricao,
+        };
+      }
+    }
+
+    const unidMatch = catalogUnid.rows.find((u) => u.sigla === unidadeSugerida) || catalogUnid.rows[0];
+    const idUnidSugerida = gs1Row?.id_unid_v ? String(gs1Row.id_unid_v) : String(unidMatch?.id_unid || '1');
+
+    return res.json({
+      sucesso: true,
+      encontradoOnline: Boolean(descricaoNormalizada),
+      fonte: fonte || (gs1Row ? 'Prefixo Fabricante ANSG' : 'Cadastro Manual ANSG'),
+      ean,
+      descricao: descricaoNormalizada,
+      marca: marcaSugeridaNome.toUpperCase(),
+      idMarca: idMarcaSugerida,
+      categoria,
+      quantidadeTexto,
+      peso,
+      imagemUrl,
+      idUnid: idUnidSugerida,
+      idDpto: gs1Row?.id_dpto_d ? String(gs1Row.id_dpto_d) : '1',
+      idGradeTrib: gs1Row?.id_grade_trib
+        ? String(gs1Row.id_grade_trib)
+        : String(defaultStats.rows[0]?.default_grade_trib || '230'),
+      ncm: ncmInfo,
+      produtoReferenciaMesmoFabricante: gs1Row?.ref_produto || null,
+      catalogos: {
+        unidades: catalogUnid.rows.map((u) => ({
+          id: String(u.id_unid),
+          sigla: u.sigla,
+          descricao: u.descricao,
+        })),
+        departamentos: catalogDpto.rows.map((d) => ({
+          id: String(d.id_dpto),
+          descricao: d.descricao,
+        })),
+      },
+    });
+  } catch (err) {
+    console.error('Erro no lookup online de EAN:', err);
+    return res.status(500).json({ error: `Falha ao buscar informações do EAN: ${err.message}` });
+  }
+});
+
+// 5. Busca rápida de NCM na tabela oficial tb_ncm do ANSG
+app.get('/api/ncm/buscar', async (req, res) => {
+  const q = (req.query.q || '').trim();
+  try {
+    const queryText = q
+      ? `SELECT id_ncm, codigo, descricao
+         FROM public.tb_ncm
+         WHERE codigo LIKE $1 OR UPPER(descricao) LIKE UPPER($2)
+         ORDER BY codigo ASC
+         LIMIT 20`
+      : `SELECT n.id_ncm, n.codigo, n.descricao
+         FROM public.tb_ncm n
+         WHERE n.id_ncm IN (
+           SELECT id_ncm FROM public.eq_prod GROUP BY id_ncm ORDER BY count(*) DESC LIMIT 15
+         )
+         ORDER BY n.codigo ASC`;
+
+    const params = q ? [`${q}%`, `%${q}%`] : [];
+    const result = await pool.query(queryText, params);
+    return res.json(
+      result.rows.map((r) => ({
+        id: String(r.id_ncm),
+        codigo: r.codigo,
+        descricao: r.descricao,
+      }))
+    );
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// 6. Cadastro Completo de Novo Produto no banco ANSG (eq_prod + eq_prod_ean + eq_prod_com + eq_prod_qtde)
+app.post('/api/produtos/cadastrar', async (req, res) => {
+  const {
+    ean,
+    descricao,
+    descricaor,
+    cdAuxiliar,
+    referencia,
+    idUnid,
+    idDpto,
+    idMarca,
+    marcaNome,
+    idNcm,
+    idGradeTrib,
+    precoCusto,
+    precoVenda,
+    estoqueInicial,
+    peso,
+    empresaId,
+  } = req.body || {};
+
+  const descLimpa = String(descricao || '').trim().toUpperCase().slice(0, 100);
+  const eanLimpo = String(ean || '').replace(/\D/g, '').trim().slice(0, 14);
+  const empId = parseInt(empresaId || '1', 10) || 1;
+  const custoNum = Math.max(0, parseFloat(precoCusto) || 0);
+  const vendaNum = Math.max(0, parseFloat(precoVenda) || 0);
+  const qtdeNum = Math.max(0, parseFloat(estoqueInicial) || 0);
+  const pesoNum = Math.max(0, parseFloat(peso) || 0);
+
+  if (!descLimpa) {
+    return res.status(400).json({ error: 'A descrição do produto é obrigatória.' });
+  }
+
+  const client = await pool.connect();
+  let novoIdProd = null;
+
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL application_name = 'ANSETUP'");
+
+    // Evita cadastro duplicado para o mesmo EAN
+    if (eanLimpo) {
+      const existingEan = await client.query(
+        `SELECT e.id_prod, p.descricao
+         FROM public.eq_prod_ean e
+         JOIN public.eq_prod p ON p.id_prod = e.id_prod
+         WHERE e.ean13 = $1
+         LIMIT 1`,
+        [eanLimpo]
+      );
+      if (existingEan.rows.length > 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `EAN ${eanLimpo} já está cadastrado no produto ${existingEan.rows[0].id_prod} - ${existingEan.rows[0].descricao}.`,
+        });
+      }
+    }
+
+    // Resolve ou cria marca na tabela eq_marca
+    let marcaIdFinal = parseInt(idMarca || '1', 10) || 1;
+    const marcaTexto = String(marcaNome || '').trim().toUpperCase().slice(0, 50);
+    if (marcaTexto && marcaTexto !== 'GERAL') {
+      const mRes = await client.query(
+        'SELECT id_marca FROM public.eq_marca WHERE UPPER(descricao) = UPPER($1) LIMIT 1',
+        [marcaTexto]
+      );
+      if (mRes.rows.length > 0) {
+        marcaIdFinal = parseInt(mRes.rows[0].id_marca, 10);
+      } else {
+        const newMarca = await client.query(
+          `INSERT INTO public.eq_marca (id_marca, descricao)
+           VALUES (nextval('public.g_id_marca'), $1)
+           RETURNING id_marca`,
+          [marcaTexto]
+        );
+        marcaIdFinal = parseInt(newMarca.rows[0].id_marca, 10);
+      }
+    }
+
+    // Garante NCM válido
+    let ncmIdFinal = parseInt(idNcm || '19286', 10) || 19286;
+    const ncmCheck = await client.query('SELECT id_ncm FROM public.tb_ncm WHERE id_ncm = $1 LIMIT 1', [ncmIdFinal]);
+    if (ncmCheck.rows.length === 0) {
+      const firstNcm = await client.query('SELECT id_ncm FROM public.tb_ncm ORDER BY id_ncm ASC LIMIT 1');
+      ncmIdFinal = parseInt(firstNcm.rows[0].id_ncm, 10);
+    }
+
+    const unidIdFinal = parseInt(idUnid || '1', 10) || 1;
+    const dptoIdFinal = parseInt(idDpto || '1', 10) || 1;
+    const gradeTribFinal = idGradeTrib ? parseInt(idGradeTrib, 10) : 230;
+
+    // 1. Inserir em eq_prod
+    const nextIdRes = await client.query("SELECT nextval('public.g_id_prod') AS id_prod");
+    novoIdProd = parseInt(nextIdRes.rows[0].id_prod, 10);
+
+    const descResumida = String(descricaor || descLimpa).trim().toUpperCase().slice(0, 100);
+    const auxFinal = String(cdAuxiliar || String(novoIdProd).padStart(5, '0')).trim().slice(0, 40);
+    const refFinal = referencia ? String(referencia).trim().slice(0, 500) : null;
+
+    await client.query(
+      `INSERT INTO public.eq_prod (
+         id_prod, id_dpto_d, id_unid_v, id_unid_c, id_unid_t, id_marca, id_ncm,
+         id_tipo_prod, id_fatorcx_t, descricao, descricaor, cd_auxiliar, cd_referencia,
+         perecivel, balanca, especial, negociar_item, prn_truncado, prn_composicao, med_periodico,
+         peso, dt_cad, escala_relevante, xtax_atualizar, exibir_mobile, extra, dt_hr_ult_alteracao
+       ) VALUES (
+         $1, $2, $3, $3, $3, $4, $5,
+         1, 1, $6, $7, $8, $9,
+         'NAO', 'NAO', 'NAO', 'NAO', 'SIM', 'NAO', 'NAO',
+         $10, CURRENT_DATE, 'SIM', 'SIM', 'NAO', 'NAO', NOW()
+       )`,
+      [
+        novoIdProd,
+        dptoIdFinal,
+        unidIdFinal,
+        marcaIdFinal,
+        ncmIdFinal,
+        descLimpa,
+        descResumida,
+        auxFinal,
+        refFinal,
+        pesoNum,
+      ]
+    );
+
+    // 2. Inserir código de barras em eq_prod_ean
+    if (eanLimpo) {
+      await client.query(
+        `INSERT INTO public.eq_prod_ean (id_prod_ean, id_prod, ean13)
+         VALUES (nextval('public.g_id_prod_ean'), $1, $2)`,
+        [novoIdProd, eanLimpo]
+      );
+    }
+
+    // 3. Inserir vínculo comercial em eq_prod_com (obrigatório para aparecer nas telas do Nereus ERP)
+    const margemSobreCusto = custoNum > 0 && vendaNum > 0 ? ((vendaNum - custoNum) / custoNum) * 100 : 0;
+    const margemSobreVenda = vendaNum > 0 && custoNum > 0 ? ((vendaNum - custoNum) / vendaNum) * 100 : 0;
+
+    await client.query(
+      `INSERT INTO public.eq_prod_com (
+         id_prod_com, id_prod, id_emp, id_grade_trib, id_tipo_situacao,
+         per_lucro_projetado, per_lucro_projetado_r, per_lucro_efetivo, per_lucro_efetivo_r,
+         per_desc_padrao, per_desc_maximo, per_acrescimo,
+         vr_custo_aquisicao, vr_custo_reposicao, vr_custo_efetivo, vr_custo_medio,
+         vr_venda_atual, vr_venda_sugestao, vr_venda_pmz, vr_venda_pmc, vr_venda_anterior,
+         dt_precificacao, pendente_trib, dt_hr_ult_alteracao
+       ) VALUES (
+         nextval('public.g_id_prod_com'), $1, $2, $3, 4,
+         0, $4, 0, $5,
+         0, 0, 0,
+         $6, $6, $6, $6,
+         $7, $7, $7, 0, $7,
+         CURRENT_DATE, 'SIM', NOW()
+       )`,
+      [
+        novoIdProd,
+        empId,
+        gradeTribFinal,
+        Number(margemSobreVenda.toFixed(4)),
+        Number(margemSobreCusto.toFixed(4)),
+        custoNum,
+        vendaNum,
+      ]
+    );
+
+    // 4. Inserir saldo inicial em eq_prod_qtde (Estoque Geral = 1)
+    await client.query(
+      `INSERT INTO public.eq_prod_qtde (
+         id_prod_qtde, id_prod, id_emp, id_tipo_estoque, qtde, qtde_minima, qtde_maxima, dt_hr_ult_alteracao
+       ) VALUES (
+         nextval('public.g_id_prod_qtde'), $1, $2, 1, $3, 0, 0, NOW()
+       )`,
+      [novoIdProd, empId, qtdeNum]
+    );
+
+    const commitRes = await client.query('COMMIT');
+    if (commitRes.command !== 'COMMIT') {
+      throw new Error(`Transação de cadastro abortada (${commitRes.command}).`);
+    }
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {}
+    console.error('Erro ao cadastrar produto no ANSG:', err);
+    return res.status(500).json({ error: `Erro ao gravar produto no ANSG: ${err.message}` });
+  } finally {
+    client.release();
+  }
+
+  // Confirmação pós-commit
+  try {
+    const checkProd = await pool.query(
+      `SELECT p.id_prod, p.descricao, p.cd_auxiliar, COALESCE(u.sigla, 'UN') AS unidade,
+              COALESCE(q.qtde, 0) AS qtde, COALESCE(e.ean13, '') AS ean13
+       FROM public.eq_prod p
+       LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
+       LEFT JOIN public.eq_prod_qtde q ON q.id_prod = p.id_prod AND q.id_emp = $2 AND q.id_tipo_estoque = 1
+       LEFT JOIN public.eq_prod_ean e ON e.id_prod = p.id_prod
+       WHERE p.id_prod = $1
+       LIMIT 1`,
+      [novoIdProd, empId]
+    );
+
+    if (checkProd.rows.length === 0) {
+      throw new Error('Produto não encontrado após commit.');
+    }
+
+    const row = checkProd.rows[0];
+    console.log(
+      `🆕 [PRODUTO CADASTRADO NO ANSG] id_prod=${row.id_prod} | EAN=${row.ean13} | "${row.descricao}" | Qtde=${row.qtde}`
+    );
+
+    return res.json({
+      sucesso: true,
+      mensagem: `Produto "${row.descricao}" cadastrado no banco ANSG com código ${row.id_prod}!`,
+      produto: {
+        codigo: String(row.id_prod),
+        descricao: row.descricao,
+        cdAuxiliar: row.cd_auxiliar || '',
+        referencia: referencia || '',
+        ean: row.ean13 || eanLimpo,
+        quantidade: parseFloat(row.qtde) || 0,
+        unidade: row.unidade || 'UN',
+      },
+    });
+  } catch (verifyErr) {
+    return res.status(500).json({ error: `Erro pós-cadastro: ${verifyErr.message}` });
+  }
+});
+
 // Download opcional do Certificado Raiz local para iOS/Android
 app.get('/cert/wdtech-ca.crt', (req, res) => {
   const caPath = path.join(__dirname, 'cert', 'wdtech-ca.crt');

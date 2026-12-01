@@ -4,328 +4,190 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  ActivityIndicator,
+  Platform,
 } from 'react-native';
-import { X, Camera, RefreshCw } from 'lucide-react-native';
-import {
-  BrowserMultiFormatReader,
-  BarcodeFormat,
-  DecodeHintType,
-  RGBLuminanceSource,
-  BinaryBitmap,
-  HybridBinarizer,
-  MultiFormatReader,
-} from '@zxing/library';
+import { X, Flashlight, AlertCircle } from 'lucide-react-native';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
+import { playBeep } from '../utils/sound';
 
 interface Props {
   onCodeScanned: (code: string) => void;
   onFechar: () => void;
 }
 
+const SUPPORTED_FORMATS = [
+  Html5QrcodeSupportedFormats.EAN_13,
+  Html5QrcodeSupportedFormats.EAN_8,
+  Html5QrcodeSupportedFormats.CODE_128,
+  Html5QrcodeSupportedFormats.CODE_39,
+  Html5QrcodeSupportedFormats.UPC_A,
+  Html5QrcodeSupportedFormats.UPC_E,
+  Html5QrcodeSupportedFormats.QR_CODE,
+  Html5QrcodeSupportedFormats.ITF,
+];
+
 export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [carregando, setCarregando] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('Posicione o código de barras no centro...');
-  const [usaCapturaFoto, setUsaCapturaFoto] = useState(false);
-  const streamRef = useRef<MediaStream | null>(null);
-  const animationFrameRef = useRef<number | null>(null);
-
-  // Instância do leitor com hints otimizados para códigos de produtos (EAN13, EAN8, CODE128, etc)
-  const hints = new Map<DecodeHintType, any>();
-  hints.set(DecodeHintType.POSSIBLE_FORMATS, [
-    BarcodeFormat.EAN_13,
-    BarcodeFormat.EAN_8,
-    BarcodeFormat.CODE_128,
-    BarcodeFormat.CODE_39,
-    BarcodeFormat.UPC_A,
-    BarcodeFormat.UPC_E,
-    BarcodeFormat.ITF,
-    BarcodeFormat.QR_CODE,
-  ]);
-  hints.set(DecodeHintType.TRY_HARDER, true);
-
-  const zxingReader = new MultiFormatReader();
-  zxingReader.setHints(hints);
-
-  // Decodifica buffer RGBA aplicando rotações e binarização
-  const decodificarRgba = (
-    data: Uint8ClampedArray,
-    width: number,
-    height: number
-  ): string | null => {
-    try {
-      const lumSource = new RGBLuminanceSource(data, width, height);
-      const binarizer = new HybridBinarizer(lumSource);
-      const bitmap = new BinaryBitmap(binarizer);
-      const result = zxingReader.decodeWithState(bitmap);
-      if (result) return result.getText();
-    } catch {
-      // Tentar rotacionar 90 graus caso o celular esteja segurado na vertical
-      try {
-        const lumSource = new RGBLuminanceSource(data, width, height);
-        if (lumSource.isRotateSupported()) {
-          const rotSource = lumSource.rotateCounterClockwise();
-          const binarizer = new HybridBinarizer(rotSource);
-          const bitmap = new BinaryBitmap(binarizer);
-          const result = zxingReader.decodeWithState(bitmap);
-          if (result) return result.getText();
-        }
-      } catch {
-        // Não detectado nesta passagem
-      }
-    }
-    return null;
-  };
+  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const lastScannedRef = useRef<string | null>(null);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const containerId = 'barcode-scanner-region';
 
   useEffect(() => {
     let ativo = true;
 
-    async function iniciarCamera() {
-      const hasMediaDevices =
-        typeof navigator !== 'undefined' &&
-        navigator.mediaDevices &&
-        typeof navigator.mediaDevices.getUserMedia === 'function';
-
-      if (!hasMediaDevices) {
-        // Fallback para quando o navegador bloquear acesso direto à câmera (ex: iOS HTTP)
-        setUsaCapturaFoto(true);
-        setStatusMsg('Clique no botão para fotografar o código de barras');
-        return;
-      }
-
+    // Aguarda montagem do DOM
+    const timer = setTimeout(() => {
       try {
-        setCarregando(true);
-        const constraints: MediaStreamConstraints = {
-          audio: false,
-          video: {
-            facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-        };
+        const html5QrCode = new Html5Qrcode(containerId, {
+          formatsToSupport: SUPPORTED_FORMATS,
+          verbose: false,
+        });
+        scannerRef.current = html5QrCode;
 
-        const stream = await navigator.mediaDevices.getUserMedia(constraints);
-        if (!ativo) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
+        html5QrCode
+          .start(
+            { facingMode: 'environment' }, // Câmera traseira em iOS e Android
+            {
+              fps: 15,
+              qrbox: { width: 280, height: 140 }, // Retângulo horizontal ideal para código de barras EAN
+              aspectRatio: 1.777778,
+            },
+            (decodedText) => {
+              if (lastScannedRef.current === decodedText) return;
+              lastScannedRef.current = decodedText;
 
-        streamRef.current = stream;
+              // Som de bip agudo de PDV
+              playBeep('success');
 
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.setAttribute('playsinline', 'true');
-          await videoRef.current.play();
-
-          // Canvas auxiliar para captura de frames contínuos
-          const canvas = document.createElement('canvas');
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-          let scanning = true;
-
-          const scanLoop = () => {
-            if (!scanning || !ativo || !videoRef.current) return;
-
-            const video = videoRef.current;
-            if (video.readyState === video.HAVE_ENOUGH_DATA) {
-              canvas.width = video.videoWidth;
-              canvas.height = video.videoHeight;
-              if (ctx) {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-                const code = decodificarRgba(imgData.data, canvas.width, canvas.height);
-
-                if (code) {
-                  scanning = false;
-                  onCodeScanned(code);
-                  onFechar();
-                  return;
-                }
+              // Vibração tátil (Android)
+              if (typeof navigator !== 'undefined' && (navigator as any).vibrate) {
+                (navigator as any).vibrate(100);
               }
+
+              onCodeScanned(decodedText);
+              html5QrCode.stop().catch(() => {});
+              onFechar();
+            },
+            () => {
+              // Frame sem código ignorado normalmente
             }
-
-            animationFrameRef.current = requestAnimationFrame(scanLoop);
-          };
-
-          scanLoop();
-          setCarregando(false);
-        }
+          )
+          .then(() => {
+            if (!ativo) return;
+            try {
+              const capabilities = html5QrCode.getRunningTrackCameraCapabilities();
+              const torchFeature = capabilities.torchFeature();
+              setTorchSupported(torchFeature.isSupported());
+            } catch {
+              setTorchSupported(false);
+            }
+          })
+          .catch((err) => {
+            if (!ativo) return;
+            console.warn('Erro ao abrir câmera contínua:', err);
+            const msg =
+              err instanceof Error
+                ? err.message
+                : typeof err === 'string'
+                ? err
+                : 'Não foi possível acessar a câmera.';
+            setCameraError(msg);
+          });
       } catch (err: any) {
-        console.warn('Câmera contínua não inicializou, ativando modo foto:', err);
         if (ativo) {
-          setUsaCapturaFoto(true);
-          setCarregando(false);
+          setCameraError(err.message || 'Erro ao inicializar scanner');
         }
       }
-    }
-
-    iniciarCamera();
+    }, 150);
 
     return () => {
       ativo = false;
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
+      clearTimeout(timer);
+      if (scannerRef.current?.isScanning) {
+        scannerRef.current.stop().catch(() => {});
       }
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
+      try {
+        scannerRef.current?.clear();
+      } catch {}
+    };
+  }, [onCodeScanned, onFechar]);
+
+  const toggleTorch = async () => {
+    if (!scannerRef.current || !torchSupported) return;
+
+    try {
+      const nextState = !torchOn;
+      const torchFeature = scannerRef.current
+        .getRunningTrackCameraCapabilities()
+        .torchFeature();
+
+      await torchFeature.apply(nextState);
+      setTorchOn(nextState);
+    } catch {
+      try {
+        const nextState = !torchOn;
+        await scannerRef.current.applyVideoConstraints({
+          advanced: [{ torch: nextState } as MediaTrackConstraintSet],
+        });
+        setTorchOn(nextState);
+      } catch {
+        setTorchSupported(false);
       }
-    };
-  }, []);
-
-  // Processar foto capturada pela câmera nativa
-  const handleProcessarFoto = (event: any) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    setCarregando(true);
-    setStatusMsg('Lendo código de barras da imagem...');
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          // Criar canvas em escala otimizada para decodificação
-          const canvas = document.createElement('canvas');
-          // Limitar tamanho para evitar travamento em câmeras de 48MP
-          const maxDim = 1600;
-          let w = img.width;
-          let h = img.height;
-          if (w > maxDim || h > maxDim) {
-            if (w > h) {
-              h = Math.round((h * maxDim) / w);
-              w = maxDim;
-            } else {
-              w = Math.round((w * maxDim) / h);
-              h = maxDim;
-            }
-          }
-          canvas.width = w;
-          canvas.height = h;
-
-          const ctx = canvas.getContext('2d', { willReadFrequently: true });
-          if (!ctx) throw new Error('Não foi possível obter contexto 2D');
-
-          ctx.drawImage(img, 0, 0, w, h);
-          const imgData = ctx.getImageData(0, 0, w, h);
-
-          // 1ª Tentativa: Imagem inteira
-          let code = decodificarRgba(imgData.data, w, h);
-
-          // 2ª Tentativa: Recorte central (onde o usuário geralmente foca o código)
-          if (!code) {
-            const cropW = Math.round(w * 0.7);
-            const cropH = Math.round(h * 0.5);
-            const cropX = Math.round((w - cropW) / 2);
-            const cropY = Math.round((h - cropH) / 2);
-
-            const cropCanvas = document.createElement('canvas');
-            cropCanvas.width = cropW;
-            cropCanvas.height = cropH;
-            const cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true });
-            if (cropCtx) {
-              cropCtx.drawImage(canvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
-              const cropData = cropCtx.getImageData(0, 0, cropW, cropH);
-              code = decodificarRgba(cropData.data, cropW, cropH);
-            }
-          }
-
-          if (code) {
-            onCodeScanned(code);
-            onFechar();
-          } else {
-            alert('Não foi possível identificar o código de barras. Tente aproximar mais e manter a iluminação boa.');
-          }
-        } catch (err: any) {
-          alert('Erro na leitura: ' + err.message);
-        } finally {
-          setCarregando(false);
-          setStatusMsg('Posicione o código de barras no centro...');
-        }
-      };
-      img.src = e.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+    }
   };
 
   return (
     <View style={styles.container}>
-      {/* Topo / Barra de Ferramentas */}
+      {/* Barra Superior */}
       <View style={styles.topBar}>
-        <TouchableOpacity style={styles.closeBtn} onPress={onFechar}>
+        <TouchableOpacity style={styles.iconBtn} onPress={onFechar}>
           <X size={26} color="#FFFFFF" />
         </TouchableOpacity>
         <Text style={styles.topTitle}>Leitor de Código de Barras</Text>
-        <View style={{ width: 32 }} />
-      </View>
-
-      {/* Área da Câmera */}
-      <View style={styles.cameraWrapper}>
-        {!usaCapturaFoto ? (
-          <>
-            <video
-              ref={videoRef as any}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-              }}
-              playsInline
-              muted
-            />
-
-            {/* Mira com cantos azuis e linha vermelha */}
-            <View style={styles.scanTarget}>
-              <View style={styles.targetCornerTL} />
-              <View style={styles.targetCornerTR} />
-              <View style={styles.targetCornerBL} />
-              <View style={styles.targetCornerBR} />
-              <View style={styles.laserLine} />
-            </View>
-          </>
+        {torchSupported ? (
+          <TouchableOpacity
+            style={[styles.iconBtn, torchOn && styles.iconBtnActive]}
+            onPress={toggleTorch}
+          >
+            <Flashlight size={22} color="#FFFFFF" />
+          </TouchableOpacity>
         ) : (
-          <View style={styles.fallbackBox}>
-            <Camera size={56} color="#0052cc" style={{ marginBottom: 16 }} />
-            <Text style={styles.fallbackTitle}>Capturar Código de Barras</Text>
-            <Text style={styles.fallbackTexto}>
-              Toque no botão abaixo para abrir a câmera, fotografe o código de barras e o sistema fará a leitura instantaneamente.
-            </Text>
-
-            {/* Input nativo HTML5 que abre a câmera traseira do celular */}
-            <input
-              ref={fileInputRef as any}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              style={{ display: 'none' }}
-              onChange={handleProcessarFoto}
-            />
-
-            <TouchableOpacity
-              style={styles.btnTirarFoto}
-              onPress={() => fileInputRef.current?.click()}
-            >
-              <Camera size={22} color="#FFFFFF" />
-              <Text style={styles.btnTirarFotoTexto}>Fotografar Código com a Câmera</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity style={styles.btnVoltar} onPress={onFechar}>
-              <Text style={styles.btnVoltarTexto}>Digitar Código Manualmente</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {carregando && (
-          <View style={styles.loadingOverlay}>
-            <ActivityIndicator size="large" color="#FFFFFF" />
-            <Text style={styles.loadingText}>{statusMsg}</Text>
-          </View>
+          <View style={{ width: 44 }} />
         )}
       </View>
 
+      {/* Visor da Câmera com Html5Qrcode */}
+      <View style={styles.scannerWrapper}>
+        {cameraError ? (
+          <View style={styles.errorBox}>
+            <AlertCircle size={40} color="#FF5630" style={{ marginBottom: 12 }} />
+            <Text style={styles.errorTitulo}>Não foi possível abrir a câmera</Text>
+            <Text style={styles.errorTexto}>{cameraError}</Text>
+            <TouchableOpacity style={styles.btnFecharErro} onPress={onFechar}>
+              <Text style={styles.btnFecharErroTexto}>Digitar Código Manualmente</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <div
+            id={containerId}
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              borderRadius: '12px',
+              overflow: 'hidden',
+              backgroundColor: '#000000',
+            }}
+          />
+        )}
+      </View>
+
+      {/* Instruções Inferiores */}
       <View style={styles.bottomBar}>
-        <Text style={styles.bottomInstruction}>{statusMsg}</Text>
+        <Text style={styles.bottomInstruction}>
+          Posicione a linha do código de barras dentro da área do visor
+        </Text>
       </View>
     </View>
   );
@@ -345,129 +207,60 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     zIndex: 10,
   },
-  closeBtn: {
-    padding: 6,
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  iconBtnActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.3)',
   },
   topTitle: {
     color: '#FFFFFF',
     fontSize: 16,
     fontWeight: 'bold',
   },
-  cameraWrapper: {
+  scannerWrapper: {
     flex: 1,
-    position: 'relative',
     justifyContent: 'center',
     alignItems: 'center',
-    overflow: 'hidden',
+    paddingHorizontal: 16,
+    backgroundColor: '#000000',
   },
-  scanTarget: {
-    width: 280,
-    height: 180,
-    position: 'absolute',
-    justifyContent: 'center',
-    alignItems: 'center',
-    pointerEvents: 'none',
-  },
-  targetCornerTL: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    width: 32,
-    height: 32,
-    borderTopWidth: 4,
-    borderLeftWidth: 4,
-    borderColor: '#0052cc',
-  },
-  targetCornerTR: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    width: 32,
-    height: 32,
-    borderTopWidth: 4,
-    borderRightWidth: 4,
-    borderColor: '#0052cc',
-  },
-  targetCornerBL: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    width: 32,
-    height: 32,
-    borderBottomWidth: 4,
-    borderLeftWidth: 4,
-    borderColor: '#0052cc',
-  },
-  targetCornerBR: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 32,
-    height: 32,
-    borderBottomWidth: 4,
-    borderRightWidth: 4,
-    borderColor: '#0052cc',
-  },
-  laserLine: {
-    width: '90%',
-    height: 2,
-    backgroundColor: '#FF5630',
-  },
-  fallbackBox: {
-    padding: 24,
-    alignItems: 'center',
+  errorBox: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    marginHorizontal: 20,
-    elevation: 6,
+    padding: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    maxWidth: 380,
+    marginHorizontal: 16,
   },
-  fallbackTitle: {
-    fontSize: 18,
+  errorTitulo: {
+    fontSize: 16,
     fontWeight: 'bold',
-    color: '#172B4D',
+    color: '#BF2600',
     marginBottom: 8,
+    textAlign: 'center',
   },
-  fallbackTexto: {
+  errorTexto: {
     fontSize: 13,
     color: '#5E6C84',
     textAlign: 'center',
     lineHeight: 18,
-    marginBottom: 20,
+    marginBottom: 16,
   },
-  btnTirarFoto: {
+  btnFecharErro: {
     backgroundColor: '#0052cc',
-    borderRadius: 8,
-    paddingVertical: 14,
-    paddingHorizontal: 24,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 20,
+    borderRadius: 6,
   },
-  btnTirarFotoTexto: {
+  btnFecharErroTexto: {
     color: '#FFFFFF',
     fontWeight: 'bold',
-    fontSize: 15,
-  },
-  btnVoltar: {
-    paddingVertical: 10,
-  },
-  btnVoltarTexto: {
-    color: '#0747A6',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  loadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 12,
-  },
-  loadingText: {
-    color: '#FFFFFF',
     fontSize: 14,
-    fontWeight: '500',
   },
   bottomBar: {
     paddingVertical: 16,

@@ -9,7 +9,6 @@ import {
   ActivityIndicator,
   Modal,
   Alert,
-  Platform,
 } from 'react-native';
 import {
   Camera,
@@ -26,6 +25,7 @@ import { ProdutoEstoque, ConfiguracaoServidor } from '../types';
 import { ApiService } from '../services/api';
 import { StorageService } from '../services/storage';
 import { UniversalBarcodeScanner } from '../components/UniversalBarcodeScanner';
+import { playBeep, unlockAudio } from '../utils/sound';
 
 interface Props {
   onAbrirConfig: () => void;
@@ -48,7 +48,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [cameraAtiva, setCameraAtiva] = useState(false);
   const [config, setConfig] = useState<ConfiguracaoServidor>({
     servidorIp: '192.168.1.11',
-    servidorPorta: '5432',
+    servidorPorta: '3000',
     empresaId: '1',
     nomeBanco: 'ansg',
   });
@@ -61,7 +61,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [qtdAuditoria, setQtdAuditoria] = useState('');
   const [enviandoAuditoria, setEnviandoAuditoria] = useState(false);
 
-  // Modal de Feedback de Sucesso (funciona 100% na Web, iOS e Android)
+  // Modal de Feedback de Sucesso
   const [modalSucesso, setModalSucesso] = useState(false);
   const [msgSucesso, setMsgSucesso] = useState('');
 
@@ -69,7 +69,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     StorageService.obterConfig().then((cfg) => {
       setConfig({
         servidorIp: cfg.servidorIp || '192.168.1.11',
-        servidorPorta: cfg.porta || '5432',
+        servidorPorta: '3000',
         empresaId: cfg.empresaId || '1',
         nomeBanco: cfg.nomeBanco || 'ansg',
       });
@@ -90,11 +90,14 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     try {
       const prod = await ApiService.consultarProduto(termo);
       if (prod) {
+        playBeep('success');
         setProduto(prod);
       } else {
+        playBeep('error');
         setErroMsg(`Produto com código/EAN "${termo}" não encontrado no banco ansg.`);
       }
     } catch (err: any) {
+      playBeep('error');
       setErroMsg(`Erro ao consultar produto: ${err.message || 'Falha de conexão'}`);
     } finally {
       setCarregando(false);
@@ -102,6 +105,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   };
 
   const abrirScanner = () => {
+    unlockAudio(); // Libera áudio para o Safari do iOS durante o gesto do usuário
     setCameraAtiva(true);
   };
 
@@ -110,7 +114,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     setCodigoInput(code);
     setTimeout(() => {
       consultar(code);
-    }, 200);
+    }, 150);
   };
 
   const handleQuantidadeChange = (text: string) => {
@@ -158,7 +162,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     };
 
     try {
-      const resultado = await ApiService.enviarAuditoria(item);
+      await ApiService.enviarAuditoria(item);
       await StorageService.adicionarAuditoria(item);
       
       // Fecha modal de digitação e abre confirmação garantida

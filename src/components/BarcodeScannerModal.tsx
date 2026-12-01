@@ -75,7 +75,6 @@ export const BarcodeScannerModal: React.FC<Props> = ({
             'upc_e',
             'code128',
             'code39',
-            'qr',
             'itf14',
             'codabar',
           ],

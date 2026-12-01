@@ -9,6 +9,7 @@ import {
   ActivityIndicator,
   Modal,
   Alert,
+  Platform,
 } from 'react-native';
 import {
   Camera,
@@ -23,6 +24,8 @@ import {
   AlertTriangle,
   PackagePlus,
   RotateCcw,
+  Download,
+  Smartphone,
 } from 'lucide-react-native';
 import { ProdutoEstoque, ServerConfig, EanLookupResult } from '../types';
 import { ApiService } from '../services/api';
@@ -71,6 +74,55 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   // Modal de Feedback de Sucesso
   const [modalSucesso, setModalSucesso] = useState(false);
   const [msgSucesso, setMsgSucesso] = useState('');
+
+  // Instalação PWA / App (iOS e Android)
+  const [modalInstalar, setModalInstalar] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [jaInstalado, setJaInstalado] = useState(false);
+  const [apkDisponivel, setApkDisponivel] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+
+    fetch('/api/app/install-info')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        if (info?.apkDisponivel) setApkDisponivel(true);
+      })
+      .catch(() => {});
+
+    const standalone =
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+      (window.navigator as any).standalone === true;
+    if (standalone) {
+      setJaInstalado(true);
+    }
+
+    const onBeforeInstall = (e: any) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    return () => window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+  }, []);
+
+  const instalarPwaAndroid = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice.catch(() => null);
+      if (choice?.outcome === 'accepted') {
+        setModalInstalar(false);
+        setJaInstalado(true);
+      }
+      setDeferredPrompt(null);
+    }
+  };
+
+  const baixarApkAndroid = () => {
+    if (typeof window !== 'undefined') {
+      window.location.href = '/download/wdtech-stock.apk';
+    }
+  };
 
   useEffect(() => {
     StorageService.obterConfig().then((cfg) => {
@@ -285,9 +337,17 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
           <Text style={styles.headerTitle}>WDTECH STOCK</Text>
           <Text style={styles.headerSubtitle}>Consulta Rápida de Estoque</Text>
         </View>
-        <TouchableOpacity style={styles.btnConfig} onPress={onAbrirConfig}>
-          <Settings size={22} color="#FFFFFF" />
-        </TouchableOpacity>
+        <View style={styles.headerRight}>
+          {Platform.OS === 'web' && !jaInstalado && (
+            <TouchableOpacity style={styles.btnInstalarHeader} onPress={() => setModalInstalar(true)}>
+              <Download size={16} color="#FFFFFF" />
+              <Text style={styles.btnInstalarHeaderText}>Instalar</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.btnConfig} onPress={onAbrirConfig}>
+            <Settings size={22} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Barra de Status do Banco */}
@@ -585,6 +645,75 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
                 </TouchableOpacity>
               </View>
             )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal de Instalação iOS e Android */}
+      <Modal
+        visible={modalInstalar}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => setModalInstalar(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalNaoCadContent}>
+            <View style={[styles.warnBadge, { backgroundColor: '#DEEBFF' }]}>
+              <Smartphone size={36} color="#0747A6" />
+            </View>
+            <Text style={[styles.modalNaoCadTitulo, { color: '#0747A6' }]}>
+              Instalar WDTECH Stock
+            </Text>
+            <Text style={styles.instalarSub}>
+              Instale na tela inicial do celular como aplicativo completo:
+            </Text>
+
+            {deferredPrompt && (
+              <TouchableOpacity
+                style={[styles.btnSim, { width: '100%', flex: undefined, marginBottom: 10 }]}
+                onPress={instalarPwaAndroid}
+              >
+                <Download size={18} color="#FFFFFF" />
+                <Text style={styles.btnSimTexto}>Instalar App Agora (Android)</Text>
+              </TouchableOpacity>
+            )}
+
+            {apkDisponivel && (
+              <TouchableOpacity
+                style={[styles.btnSim, { width: '100%', flex: undefined, backgroundColor: '#0052cc', marginBottom: 12 }]}
+                onPress={baixarApkAndroid}
+              >
+                <Download size={18} color="#FFFFFF" />
+                <Text style={styles.btnSimTexto}>Baixar Instalador Android (.APK)</Text>
+              </TouchableOpacity>
+            )}
+
+            <View style={styles.iosGuideBox}>
+              <Text style={styles.iosGuideTitle}>No Android (Chrome):</Text>
+              <Text style={styles.iosGuideStep}>
+                1. Toque no menu <Text style={styles.bold}>⋮</Text> no canto superior do Chrome.
+              </Text>
+              <Text style={styles.iosGuideStep}>
+                2. Toque em <Text style={styles.bold}>"Instalar aplicativo"</Text> ou <Text style={styles.bold}>"Adicionar à tela inicial"</Text>.
+              </Text>
+            </View>
+
+            <View style={styles.iosGuideBox}>
+              <Text style={styles.iosGuideTitle}>No iPhone / iPad (iOS Safari):</Text>
+              <Text style={styles.iosGuideStep}>
+                1. Toque no ícone <Text style={styles.bold}>Compartilhar (↑)</Text> no Safari.
+              </Text>
+              <Text style={styles.iosGuideStep}>
+                2. Toque em <Text style={styles.bold}>"Adicionar à Tela de Início"</Text> → <Text style={styles.bold}>Adicionar</Text>.
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.btnNao, { width: '100%', flex: undefined }]}
+              onPress={() => setModalInstalar(false)}
+            >
+              <Text style={styles.btnNaoTexto}>Fechar</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -1022,5 +1151,48 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     marginTop: -10,
     marginBottom: 18,
+  },
+  headerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  btnInstalarHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 18,
+  },
+  btnInstalarHeaderText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  instalarSub: {
+    fontSize: 13,
+    color: '#5E6C84',
+    textAlign: 'center',
+    marginBottom: 14,
+  },
+  iosGuideBox: {
+    backgroundColor: '#F4F5F7',
+    borderRadius: 10,
+    padding: 12,
+    width: '100%',
+    marginBottom: 14,
+  },
+  iosGuideTitle: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: '#172B4D',
+    marginBottom: 6,
+  },
+  iosGuideStep: {
+    fontSize: 12,
+    color: '#42526E',
+    lineHeight: 18,
   },
 });

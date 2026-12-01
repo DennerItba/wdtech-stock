@@ -1102,23 +1102,131 @@ app.get('/certificado', (req, res) => {
 </html>`);
 });
 
-// Arquivos estáticos do app (sem cache em index.html para evitar bundle antigo no celular)
+// Informações de instalação disponíveis (PWA + APK se compilado em ./downloads/wdtech-stock.apk)
+app.get('/api/app/install-info', (req, res) => {
+  const apkDisponivel = fs.existsSync(path.join(__dirname, 'downloads', 'wdtech-stock.apk'));
+  return res.json({
+    apkDisponivel,
+    apkUrl: apkDisponivel ? '/download/wdtech-stock.apk' : null,
+    pwaUrl: '/',
+    installPageUrl: '/instalar',
+  });
+});
+
+// Download do APK nativo para Android (quando compilado em ./downloads/wdtech-stock.apk)
+app.get('/download/wdtech-stock.apk', (req, res) => {
+  const apkPath = path.join(__dirname, 'downloads', 'wdtech-stock.apk');
+  if (!fs.existsSync(apkPath)) {
+    return res.status(404).send('APK Android ainda não gerado no servidor.');
+  }
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="WDTECH-Stock.apk"');
+  return res.sendFile(apkPath);
+});
+
+// Portal unificado de instalação para iOS (iPhone/iPad) e Android
+app.get('/instalar', (req, res) => {
+  const host = (req.headers.host || '192.168.1.11:3000').split(':')[0];
+  const apkDisponivel = fs.existsSync(path.join(__dirname, 'downloads', 'wdtech-stock.apk'));
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instalar WDTECH Stock - iOS e Android</title>
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #F4F5F7; color: #172B4D; margin: 0; padding: 20px; }
+    .card { max-width: 480px; margin: 0 auto 16px; background: #fff; border-radius: 14px; padding: 20px; box-shadow: 0 4px 14px rgba(0,0,0,0.08); }
+    .head { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+    .head img { width: 56px; height: 56px; border-radius: 12px; }
+    h1 { font-size: 20px; color: #0747A6; margin: 0; }
+    h2 { font-size: 16px; color: #172B4D; margin: 0 0 10px; }
+    .step { background: #F4F5F7; border-radius: 10px; padding: 11px 14px; margin-bottom: 10px; font-size: 14px; line-height: 1.45; }
+    .btn { display: block; text-align: center; background: #0052cc; color: #fff; font-weight: 700; text-decoration: none; padding: 14px; border-radius: 10px; margin: 10px 0; font-size: 15px; }
+    .btn-green { background: #00875A; }
+    .btn-dark { background: #172B4D; }
+    .note { font-size: 12px; color: #5E6C84; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <img src="/icons/icon-192.png" alt="WDTECH Stock" />
+      <div>
+        <h1>WDTECH Stock</h1>
+        <div style="font-size:13px;color:#5E6C84;">Instalação para iPhone (iOS) e Android</div>
+      </div>
+    </div>
+    <a class="btn btn-green" href="/">Abrir Aplicativo Agora</a>
+  </div>
+
+  <div class="card">
+    <h2>Android (Instalador APK ou App Direto)</h2>
+    ${
+      apkDisponivel
+        ? `<a class="btn" href="/download/wdtech-stock.apk">Baixar Instalador Android (.APK)</a>
+           <div class="step"><b>Passo 1:</b> Baixe o arquivo <b>WDTECH-Stock.apk</b> acima e abra para instalar. Se o Android pedir, permita <i>Instalar apps desconhecidos</i> no navegador.</div>`
+        : ''
+    }
+    <div class="step"><b>Pelo Chrome (Sem baixar APK):</b> Abra o aplicativo no Chrome, toque nos <b>3 pontinhos (⋮)</b> e escolha <b>Adicionar à tela inicial / Instalar aplicativo</b>.</div>
+  </div>
+
+  <div class="card">
+    <h2>iPhone / iPad (iOS Safari)</h2>
+    <div class="step"><b>Passo 1:</b> Abra o aplicativo em HTTPS seguro no <b>Safari</b> (sem aviso de segurança).</div>
+    <div class="step"><b>Passo 2:</b> Toque no ícone <b>Compartilhar</b> (quadrado com seta para cima <b>↑</b> na barra do Safari).</div>
+    <div class="step"><b>Passo 3:</b> Role para baixo e toque em <b>"Adicionar à Tela de Início"</b> → <b>"Adicionar"</b>.</div>
+    <a class="btn btn-dark" href="/certificado">Se estiver no Wi-Fi local (${host}), liberar Certificado iPhone</a>
+    <p class="note">O ícone do WDTECH Stock ficará instalado na tela inicial em modo aplicativo tela cheia.</p>
+  </div>
+</body>
+</html>`);
+});
+
+// Arquivos estáticos do app (PWA + bundle web; injeta tags iOS/Android no index.html sem cache)
 const distPath = path.join(__dirname, 'dist');
-app.use(
-  express.static(distPath, {
-    setHeaders: (res, filePath) => {
-      if (filePath.endsWith('index.html')) {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+const pwaHeadTags = `
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="WDTECH Stock" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0747A6" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js').catch(function () {});
+        });
       }
-    },
-  })
-);
+    </script>
+`;
+
+function sendPwaIndexHtml(res) {
+  const indexPath = path.join(distPath, 'index.html');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  try {
+    let html = fs.readFileSync(indexPath, 'utf8');
+    if (!html.includes('manifest.webmanifest')) {
+      html = html.replace('</head>', `${pwaHeadTags}</head>`);
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(html);
+  } catch {
+    return res.sendFile(indexPath);
+  }
+}
+
+app.use(express.static(distPath, { index: false }));
 
 // Fallback SPA sem wildcard problemático
 app.use((req, res, next) => {
   if (req.method === 'GET' && !req.path.startsWith('/api')) {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    return res.sendFile(path.join(distPath, 'index.html'));
+    return sendPwaIndexHtml(res);
   }
   next();
 });

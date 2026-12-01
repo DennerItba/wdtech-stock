@@ -21,6 +21,7 @@ import {
   BarcodeFormat,
   BinaryBitmap,
   DecodeHintType,
+  GlobalHistogramBinarizer,
   HybridBinarizer,
   MultiFormatReader,
   RGBLuminanceSource,
@@ -39,12 +40,12 @@ const SUPPORTED_FORMATS = [
   Html5QrcodeSupportedFormats.CODE_39,
   Html5QrcodeSupportedFormats.UPC_A,
   Html5QrcodeSupportedFormats.UPC_E,
-  Html5QrcodeSupportedFormats.QR_CODE,
   Html5QrcodeSupportedFormats.ITF,
 ];
 
 function createZxingReader(): MultiFormatReader {
   const hints = new Map<DecodeHintType, any>();
+  // Foco exclusivo em códigos de barras 1D (EAN-13, EAN-8, CODE-128, UPC) sem interferência de QRCode
   hints.set(DecodeHintType.POSSIBLE_FORMATS, [
     BarcodeFormat.EAN_13,
     BarcodeFormat.EAN_8,
@@ -53,12 +54,72 @@ function createZxingReader(): MultiFormatReader {
     BarcodeFormat.UPC_A,
     BarcodeFormat.UPC_E,
     BarcodeFormat.ITF,
-    BarcodeFormat.QR_CODE,
   ]);
   hints.set(DecodeHintType.TRY_HARDER, true);
   const reader = new MultiFormatReader();
   reader.setHints(hints);
   return reader;
+}
+
+// Converte buffer RGBA (4 bytes/pixel) do canvas para luminância 1 byte/pixel esperada pelo RGBLuminanceSource
+function rgbaToGrayscale1Byte(rgba: Uint8ClampedArray, width: number, height: number): Uint8ClampedArray {
+  const size = width * height;
+  const gray = new Uint8ClampedArray(size);
+  for (let i = 0, p = 0; i < size; i++, p += 4) {
+    gray[i] = (rgba[p] + (rgba[p + 1] << 1) + rgba[p + 2]) >> 2;
+  }
+  return gray;
+}
+
+function boostContrastGray1Byte(gray: Uint8ClampedArray): Uint8ClampedArray {
+  const boosted = new Uint8ClampedArray(gray.length);
+  for (let i = 0; i < gray.length; i++) {
+    const val = (gray[i] - 128) * 1.7 + 128;
+    boosted[i] = val < 0 ? 0 : val > 255 ? 255 : val;
+  }
+  return boosted;
+}
+
+function rotateGrayscale90(
+  gray: Uint8ClampedArray,
+  width: number,
+  height: number
+): { data: Uint8ClampedArray; width: number; height: number } {
+  const rotated = new Uint8ClampedArray(gray.length);
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width;
+    for (let x = 0; x < width; x++) {
+      rotated[x * height + (height - 1 - y)] = gray[rowOffset + x];
+    }
+  }
+  return { data: rotated, width: height, height: width };
+}
+
+function tryDecodeGrayscale(
+  reader: MultiFormatReader,
+  gray: Uint8ClampedArray,
+  width: number,
+  height: number,
+  tryRotate = true
+): string | null {
+  const lum = new RGBLuminanceSource(gray, width, height);
+
+  // GlobalHistogramBinarizer é ideal e muito mais rápido/preciso para códigos 1D (EAN-13)
+  try {
+    const res = reader.decodeWithState(new BinaryBitmap(new GlobalHistogramBinarizer(lum)));
+    if (res) return res.getText();
+  } catch {}
+
+  if (tryRotate) {
+    try {
+      const rot = rotateGrayscale90(gray, width, height);
+      const rotLum = new RGBLuminanceSource(rot.data, rot.width, rot.height);
+      const res = reader.decodeWithState(new BinaryBitmap(new GlobalHistogramBinarizer(rotLum)));
+      if (res) return res.getText();
+    } catch {}
+  }
+
+  return null;
 }
 
 function tryDecodeRgba(
@@ -68,38 +129,8 @@ function tryDecodeRgba(
   height: number,
   tryRotate = true
 ): string | null {
-  try {
-    const lum = new RGBLuminanceSource(rgba, width, height);
-    const res = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(lum)));
-    if (res) return res.getText();
-  } catch {
-    if (tryRotate) {
-      try {
-        const lum = new RGBLuminanceSource(rgba, width, height);
-        if (lum.isRotateSupported()) {
-          const rot = lum.rotateCounterClockwise();
-          const res = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(rot)));
-          if (res) return res.getText();
-        }
-      } catch {
-        // Sem código nesta passagem
-      }
-    }
-  }
-  return null;
-}
-
-function boostContrastGrayscale(rgba: Uint8ClampedArray): Uint8ClampedArray {
-  const boosted = new Uint8ClampedArray(rgba.length);
-  for (let i = 0; i < rgba.length; i += 4) {
-    const gray = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
-    const enhanced = Math.max(0, Math.min(255, (gray - 128) * 1.7 + 128));
-    boosted[i] = enhanced;
-    boosted[i + 1] = enhanced;
-    boosted[i + 2] = enhanced;
-    boosted[i + 3] = 255;
-  }
-  return boosted;
+  const gray = rgbaToGrayscale1Byte(rgba, width, height);
+  return tryDecodeGrayscale(reader, gray, width, height, tryRotate);
 }
 
 async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
@@ -137,12 +168,13 @@ async function decodeBarcodeFromFile(file: File, containerId: string): Promise<s
     ctx.drawImage(img, 0, 0, w, h);
     const imageData = ctx.getImageData(0, 0, w, h);
 
-    const zxingDirect = tryDecodeRgba(reader, imageData.data, w, h, true);
+    const gray = rgbaToGrayscale1Byte(imageData.data, w, h);
+    const zxingDirect = tryDecodeGrayscale(reader, gray, w, h, true);
     if (zxingDirect) return zxingDirect;
 
-    const zxingBoost = tryDecodeRgba(
+    const zxingBoost = tryDecodeGrayscale(
       reader,
-      boostContrastGrayscale(imageData.data),
+      boostContrastGray1Byte(gray),
       w,
       h,
       true
@@ -404,7 +436,7 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
           try {
             const BD = (window as any).BarcodeDetector;
             barcodeDetector = new BD({
-              formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code', 'itf'],
+              formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'itf'],
             });
           } catch {
             barcodeDetector = null;
@@ -449,19 +481,20 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
               } catch {}
             }
 
-            // 2. ZXing em resolução alta (sem downsampling para 280px!)
+            // 2. ZXing em resolução alta (1 byte/pixel + GlobalHistogramBinarizer para EAN-13)
             const imgData = ctx.getImageData(0, 0, targetW, targetH);
+            const gray = rgbaToGrayscale1Byte(imgData.data, targetW, targetH);
             const tryRotate = frameCount % 3 === 0;
-            const code = tryDecodeRgba(reader, imgData.data, targetW, targetH, tryRotate);
+            const code = tryDecodeGrayscale(reader, gray, targetW, targetH, tryRotate);
             if (code) {
               emitirLeituraSucesso(code);
               return;
             }
 
-            // 3. Em frames alternados, aplica contraste reforçado (ajuda embalagens plásticas brilhosas)
+            // 3. Em frames alternados, aplica contraste reforçado (embalagens plásticas brilhosas)
             if (frameCount % 2 === 0) {
-              const boosted = boostContrastGrayscale(imgData.data);
-              const codeBoost = tryDecodeRgba(reader, boosted, targetW, targetH, false);
+              const boosted = boostContrastGray1Byte(gray);
+              const codeBoost = tryDecodeGrayscale(reader, boosted, targetW, targetH, false);
               if (codeBoost) {
                 emitirLeituraSucesso(codeBoost);
                 return;

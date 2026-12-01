@@ -126,11 +126,11 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   };
 
   const handleBarcodeScanned = (code: string) => {
+    const clean = code.trim();
     setCameraAtiva(false);
-    setCodigoInput(code);
-    setTimeout(() => {
-      consultar(code);
-    }, 150);
+    setCodigoInput(clean);
+    // Dispara a consulta imediatamente ("Enter automático") ao capturar o EAN-13
+    consultar(clean);
   };
 
   const handleQuantidadeChange = (text: string) => {

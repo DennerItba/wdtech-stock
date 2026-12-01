@@ -2,6 +2,10 @@
 
 Aplicativo moderno de controle, consulta e auditoria de estoque para iOS, Android e Web/PWA.
 
+## 📲 Download Direto pelo GitHub (Qualquer Celular e Internet)
+- **APK Android (`WDTECH-Stock.apk`):** [Baixar última versão pelo GitHub Releases](https://github.com/DennerItba/wdtech-stock/releases/latest/download/WDTECH-Stock.apk)
+- **Página de Releases:** https://github.com/DennerItba/wdtech-stock/releases/latest
+
 ---
 
 ## 📱 Tecnologias Utilizadas

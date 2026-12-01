@@ -1146,32 +1146,36 @@ app.get('/api/app/version', (req, res) => {
   return res.json(getServerAppVersion());
 });
 
-// Informações de instalação disponíveis (PWA + APK se compilado em ./downloads/wdtech-stock.apk)
+const GITHUB_APK_URL = 'https://github.com/DennerItba/wdtech-stock/releases/latest/download/WDTECH-Stock.apk';
+const GITHUB_RELEASES_URL = 'https://github.com/DennerItba/wdtech-stock/releases/latest';
+
+// Informações de instalação disponíveis (APK publicado no GitHub + PWA)
 app.get('/api/app/install-info', (req, res) => {
-  const apkDisponivel = fs.existsSync(path.join(__dirname, 'downloads', 'wdtech-stock.apk'));
   return res.json({
-    apkDisponivel,
-    apkUrl: apkDisponivel ? '/download/wdtech-stock.apk' : null,
+    apkDisponivel: true,
+    apkUrl: GITHUB_APK_URL,
+    githubReleasesUrl: GITHUB_RELEASES_URL,
     pwaUrl: '/',
     installPageUrl: '/instalar',
   });
 });
 
-// Download do APK nativo para Android (quando compilado em ./downloads/wdtech-stock.apk)
+// Download do APK nativo para Android via GitHub Releases (funciona em qualquer rede/celular)
 app.get('/download/wdtech-stock.apk', (req, res) => {
-  const apkPath = path.join(__dirname, 'downloads', 'wdtech-stock.apk');
-  if (!fs.existsSync(apkPath)) {
-    return res.status(404).send('APK Android ainda não gerado no servidor.');
+  if (req.query.local === '1') {
+    const apkPath = path.join(__dirname, 'downloads', 'wdtech-stock.apk');
+    if (fs.existsSync(apkPath)) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="WDTECH-Stock.apk"');
+      return res.sendFile(apkPath);
+    }
   }
-  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-  res.setHeader('Content-Disposition', 'attachment; filename="WDTECH-Stock.apk"');
-  return res.sendFile(apkPath);
+  return res.redirect(302, GITHUB_APK_URL);
 });
 
 // Portal unificado de instalação para iOS (iPhone/iPad) e Android
 app.get('/instalar', (req, res) => {
   const host = (req.headers.host || '192.168.1.11:3000').split(':')[0];
-  const apkDisponivel = fs.existsSync(path.join(__dirname, 'downloads', 'wdtech-stock.apk'));
   res.setHeader('Cache-Control', 'no-store');
   res.send(`<!DOCTYPE html>
 <html lang="pt-BR">
@@ -1207,13 +1211,10 @@ app.get('/instalar', (req, res) => {
   </div>
 
   <div class="card">
-    <h2>Android (Instalador APK ou App Direto)</h2>
-    ${
-      apkDisponivel
-        ? `<a class="btn" href="/download/wdtech-stock.apk">Baixar Instalador Android (.APK)</a>
-           <div class="step"><b>Passo 1:</b> Baixe o arquivo <b>WDTECH-Stock.apk</b> acima e abra para instalar. Se o Android pedir, permita <i>Instalar apps desconhecidos</i> no navegador.</div>`
-        : ''
-    }
+    <h2>Android (Instalador APK direto pelo GitHub)</h2>
+    <a class="btn" href="${GITHUB_APK_URL}">Baixar Instalador Android (.APK) via GitHub</a>
+    <div class="step"><b>Passo 1:</b> O download é feito diretamente do <b>GitHub</b> (funciona em qualquer celular e qualquer internet, sem depender de IP local).</div>
+    <div class="step"><b>Passo 2:</b> Abra o arquivo <b>WDTECH-Stock.apk</b> baixado para instalar. Se o Android pedir, permita <i>Instalar apps desconhecidos</i> no navegador.</div>
     <div class="step"><b>Pelo Chrome (Sem baixar APK):</b> Abra o aplicativo no Chrome, toque nos <b>3 pontinhos (⋮)</b> e escolha <b>Adicionar à tela inicial / Instalar aplicativo</b>.</div>
   </div>
 

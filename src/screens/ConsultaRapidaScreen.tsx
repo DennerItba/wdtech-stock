@@ -75,11 +75,13 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [modalSucesso, setModalSucesso] = useState(false);
   const [msgSucesso, setMsgSucesso] = useState('');
 
-  // Instalação PWA / App (iOS e Android)
+  // Instalação PWA / App (iOS e Android via GitHub)
+  const GITHUB_APK_URL = 'https://github.com/DennerItba/wdtech-stock/releases/latest/download/WDTECH-Stock.apk';
   const [modalInstalar, setModalInstalar] = useState(false);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [jaInstalado, setJaInstalado] = useState(false);
-  const [apkDisponivel, setApkDisponivel] = useState(false);
+  const [apkDisponivel, setApkDisponivel] = useState(true);
+  const [apkDownloadUrl, setApkDownloadUrl] = useState(GITHUB_APK_URL);
 
   // Verificação automática de nova versão no servidor ("Nova versão Atualizar!" SIM ou NÃO)
   const [modalAtualizacao, setModalAtualizacao] = useState(false);
@@ -178,6 +180,9 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
       .then((r) => (r.ok ? r.json() : null))
       .then((info) => {
         if (info?.apkDisponivel) setApkDisponivel(true);
+        if (info?.apkUrl && typeof info.apkUrl === 'string' && info.apkUrl.startsWith('http')) {
+          setApkDownloadUrl(info.apkUrl);
+        }
       })
       .catch(() => {});
 
@@ -210,7 +215,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
 
   const baixarApkAndroid = () => {
     if (typeof window !== 'undefined') {
-      window.location.href = '/download/wdtech-stock.apk';
+      window.location.href = apkDownloadUrl;
     }
   };
 
@@ -774,7 +779,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
                 onPress={baixarApkAndroid}
               >
                 <Download size={18} color="#FFFFFF" />
-                <Text style={styles.btnSimTexto}>Baixar Instalador Android (.APK)</Text>
+                <Text style={styles.btnSimTexto}>Baixar APK pelo GitHub (Android)</Text>
               </TouchableOpacity>
             )}
 

@@ -6,7 +6,16 @@ import {
   StyleSheet,
   ActivityIndicator,
 } from 'react-native';
-import { X, Flashlight, AlertCircle, Camera, ShieldCheck } from 'lucide-react-native';
+import {
+  X,
+  Flashlight,
+  AlertCircle,
+  Camera,
+  ShieldCheck,
+  RefreshCw,
+  ZoomIn,
+  Focus,
+} from 'lucide-react-native';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import {
   BarcodeFormat,
@@ -52,29 +61,45 @@ function createZxingReader(): MultiFormatReader {
   return reader;
 }
 
-function tryDecodeImageData(
+function tryDecodeRgba(
   reader: MultiFormatReader,
   rgba: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  tryRotate = true
 ): string | null {
   try {
     const lum = new RGBLuminanceSource(rgba, width, height);
     const res = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(lum)));
     if (res) return res.getText();
   } catch {
-    try {
-      const lum = new RGBLuminanceSource(rgba, width, height);
-      if (lum.isRotateSupported()) {
-        const rot = lum.rotateCounterClockwise();
-        const res = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(rot)));
-        if (res) return res.getText();
+    if (tryRotate) {
+      try {
+        const lum = new RGBLuminanceSource(rgba, width, height);
+        if (lum.isRotateSupported()) {
+          const rot = lum.rotateCounterClockwise();
+          const res = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(rot)));
+          if (res) return res.getText();
+        }
+      } catch {
+        // Sem código nesta passagem
       }
-    } catch {
-      // Sem código nesta passagem
     }
   }
   return null;
+}
+
+function boostContrastGrayscale(rgba: Uint8ClampedArray): Uint8ClampedArray {
+  const boosted = new Uint8ClampedArray(rgba.length);
+  for (let i = 0; i < rgba.length; i += 4) {
+    const gray = 0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2];
+    const enhanced = Math.max(0, Math.min(255, (gray - 128) * 1.7 + 128));
+    boosted[i] = enhanced;
+    boosted[i + 1] = enhanced;
+    boosted[i + 2] = enhanced;
+    boosted[i + 3] = 255;
+  }
+  return boosted;
 }
 
 async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
@@ -94,7 +119,6 @@ async function loadImageFromFile(file: File): Promise<HTMLImageElement> {
 }
 
 async function decodeBarcodeFromFile(file: File, containerId: string): Promise<string | null> {
-  // 1. Redimensionar foto de câmera (iPhone/Android geram 12MP) para resoluções ideais e tentar html5-qrcode + ZXing
   const img = await loadImageFromFile(file);
   const reader = createZxingReader();
   const targetWidths = [1280, 800, 1600];
@@ -107,29 +131,24 @@ async function decodeBarcodeFromFile(file: File, containerId: string): Promise<s
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) continue;
 
     ctx.drawImage(img, 0, 0, w, h);
     const imageData = ctx.getImageData(0, 0, w, h);
 
-    // Tentativa ZXing direta
-    const zxingDirect = tryDecodeImageData(reader, imageData.data, w, h);
+    const zxingDirect = tryDecodeRgba(reader, imageData.data, w, h, true);
     if (zxingDirect) return zxingDirect;
 
-    // Tentativa com aumento de contraste em escala de cinza
-    const boosted = new Uint8ClampedArray(imageData.data);
-    for (let i = 0; i < boosted.length; i += 4) {
-      const gray = 0.299 * boosted[i] + 0.587 * boosted[i + 1] + 0.114 * boosted[i + 2];
-      const enhanced = Math.max(0, Math.min(255, (gray - 128) * 1.6 + 128));
-      boosted[i] = enhanced;
-      boosted[i + 1] = enhanced;
-      boosted[i + 2] = enhanced;
-    }
-    const zxingBoost = tryDecodeImageData(reader, boosted, w, h);
+    const zxingBoost = tryDecodeRgba(
+      reader,
+      boostContrastGrayscale(imageData.data),
+      w,
+      h,
+      true
+    );
     if (zxingBoost) return zxingBoost;
 
-    // Tentativa com Html5Qrcode.scanFile na imagem redimensionada
     try {
       const blob = await new Promise<Blob | null>((res) =>
         canvas.toBlob((b) => res(b), 'image/jpeg', 0.92)
@@ -155,7 +174,7 @@ async function decodeBarcodeFromFile(file: File, containerId: string): Promise<s
           } catch {}
           if (decoded) return decoded;
         } catch {
-          // Segue para próxima resolução
+          // Próxima resolução
         } finally {
           tempEl.remove();
         }
@@ -169,7 +188,9 @@ async function decodeBarcodeFromFile(file: File, containerId: string): Promise<s
 }
 
 export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) => {
-  const scannerRef = useRef<Html5Qrcode | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScannedRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -194,25 +215,93 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [processandoFoto, setProcessandoFoto] = useState(false);
   const [erroFoto, setErroFoto] = useState<string | null>(null);
+
+  // Controles avançados de lente, foco, zoom e lanterna
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [zoomSupported, setZoomSupported] = useState(false);
+  const [zoomNivel, setZoomNivel] = useState<number>(1);
+  const [zoomLimits, setZoomLimits] = useState<{ min: number; max: number }>({ min: 1, max: 3 });
+  const [backCameras, setBackCameras] = useState<MediaDeviceInfo[]>([]);
+  const [cameraIdx, setCameraIdx] = useState<number>(0);
+  const [resolucaoInfo, setResolucaoInfo] = useState<string>('');
 
   const containerId = 'barcode-scanner-region';
 
+  const pararStreamAtual = () => {
+    if (scanTimerRef.current) {
+      clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      streamRef.current = null;
+    }
+  };
+
   const emitirLeituraSucesso = (decodedText: string) => {
-    if (lastScannedRef.current === decodedText) return;
-    lastScannedRef.current = decodedText;
+    const cleanCode = decodedText.trim();
+    if (!cleanCode || lastScannedRef.current === cleanCode) return;
+    lastScannedRef.current = cleanCode;
 
     playBeep('success');
     if (typeof navigator !== 'undefined' && (navigator as any).vibrate) {
       (navigator as any).vibrate(100);
     }
 
-    onCodeScannedRef.current(decodedText);
-    if (scannerRef.current?.isScanning) {
-      scannerRef.current.stop().catch(() => {});
-    }
+    pararStreamAtual();
+    onCodeScannedRef.current(cleanCode);
     onFecharRef.current();
+  };
+
+  const aplicarZoomNaTrack = async (track: MediaStreamTrack, targetZoom: number) => {
+    try {
+      const caps = (track.getCapabilities?.() || {}) as any;
+      if (!caps.zoom) return false;
+      const clamped = Math.min(caps.zoom.max, Math.max(caps.zoom.min, targetZoom));
+      await track.applyConstraints({
+        advanced: [{ zoom: clamped } as any],
+      });
+      setZoomNivel(clamped);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const aplicarFocoContinuo = async (track: MediaStreamTrack) => {
+    try {
+      const caps = (track.getCapabilities?.() || {}) as any;
+      if (caps.focusMode && Array.isArray(caps.focusMode)) {
+        if (caps.focusMode.includes('continuous')) {
+          await track.applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as any],
+          });
+        }
+      }
+    } catch {
+      // Alguns iOS Safari gerenciam foco automaticamente sem aceitar constraint manual
+    }
+  };
+
+  const refocarAgora = async () => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track) return;
+    try {
+      const caps = (track.getCapabilities?.() || {}) as any;
+      if (caps.focusMode?.includes('single-shot')) {
+        await track.applyConstraints({ advanced: [{ focusMode: 'single-shot' } as any] });
+        setTimeout(() => {
+          aplicarFocoContinuo(track);
+        }, 400);
+      } else {
+        await aplicarFocoContinuo(track);
+      }
+    } catch {}
   };
 
   useEffect(() => {
@@ -223,55 +312,172 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
 
     let ativo = true;
 
-    const timer = setTimeout(async () => {
-      try {
-        const html5QrCode = new Html5Qrcode(containerId, {
-          formatsToSupport: SUPPORTED_FORMATS,
-          verbose: false,
-          experimentalFeatures: {
-            useBarCodeDetectorIfSupported: true,
-          },
-        });
-        scannerRef.current = html5QrCode;
+    const iniciarCameraAltaDefinicao = async () => {
+      pararStreamAtual();
+      setCameraError(null);
 
-        const scanConfig = {
-          fps: 15,
-          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
-            width: Math.min(300, Math.max(180, Math.floor(viewfinderWidth * 0.85))),
-            height: Math.min(150, Math.max(90, Math.floor(viewfinderHeight * 0.42))),
-          }),
+      try {
+        // Seleciona câmera específica se o usuário trocou a lente (ex: 1x vs Ultra Wide Macro)
+        const selectedDeviceId = backCameras[cameraIdx]?.deviceId;
+
+        const videoConstraints: MediaTrackConstraints = selectedDeviceId
+          ? {
+              deviceId: { exact: selectedDeviceId },
+              width: { min: 640, ideal: 1920 },
+              height: { min: 480, ideal: 1080 },
+            }
+          : {
+              facingMode: { ideal: 'environment' },
+              width: { min: 640, ideal: 1920 },
+              height: { min: 480, ideal: 1080 },
+            };
+
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: videoConstraints,
+          });
+        } catch {
+          // Fallback caso 1080p não seja aceito em algum aparelho antigo
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: 'environment' },
+          });
+        }
+
+        if (!ativo) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+
+        streamRef.current = stream;
+        const track = stream.getVideoTracks()[0];
+
+        // Descobrir câmeras traseiras disponíveis após permissão concedida
+        if (backCameras.length === 0 && navigator.mediaDevices.enumerateDevices) {
+          try {
+            const allDevices = await navigator.mediaDevices.enumerateDevices();
+            const videoInputs = allDevices.filter((d) => d.kind === 'videoinput');
+            const rearCams = videoInputs.filter(
+              (d) => !/front|frontal|user|facetime/i.test(d.label)
+            );
+            const listToUse = rearCams.length > 0 ? rearCams : videoInputs;
+            if (listToUse.length > 1 && ativo) {
+              setBackCameras(listToUse);
+            }
+          } catch {}
+        }
+
+        // Configurar capacidades da lente (foco contínuo, zoom suave 1.5x se disponível, lanterna)
+        const caps = (track.getCapabilities?.() || {}) as any;
+        setTorchSupported(Boolean(caps.torch));
+
+        await aplicarFocoContinuo(track);
+
+        if (caps.zoom && typeof caps.zoom.max === 'number' && caps.zoom.max > caps.zoom.min) {
+          setZoomSupported(true);
+          setZoomLimits({ min: caps.zoom.min, max: caps.zoom.max });
+          // 1.5x evita que o usuário aproxime demais da lente 1x e perca o foco
+          const initialZoom = Math.min(caps.zoom.max, Math.max(caps.zoom.min, 1.5));
+          await aplicarZoomNaTrack(track, initialZoom);
+        } else {
+          setZoomSupported(false);
+        }
+
+        const videoEl = videoRef.current;
+        if (!videoEl) return;
+        videoEl.srcObject = stream;
+        videoEl.setAttribute('playsinline', 'true');
+        videoEl.muted = true;
+        await videoEl.play().catch(() => {});
+
+        const settings = track.getSettings?.() || {};
+        if (settings.width && settings.height) {
+          setResolucaoInfo(`${settings.width}x${settings.height}`);
+        }
+
+        // Inicializar decodificadores (BarcodeDetector nativo + ZXing em resolução total)
+        const reader = createZxingReader();
+        let barcodeDetector: any = null;
+        if (typeof window !== 'undefined' && 'BarcodeDetector' in window) {
+          try {
+            const BD = (window as any).BarcodeDetector;
+            barcodeDetector = new BD({
+              formats: ['ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e', 'qr_code', 'itf'],
+            });
+          } catch {
+            barcodeDetector = null;
+          }
+        }
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        let frameCount = 0;
+
+        const loopScan = async () => {
+          if (!ativo || !videoRef.current) return;
+
+          const v = videoRef.current;
+          if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0 && ctx) {
+            frameCount += 1;
+
+            // Recorta faixa horizontal ampla (92% largura x 38% altura) alinhada com a mira mantendo quiet zones!
+            const srcW = Math.round(v.videoWidth * 0.92);
+            const srcH = Math.round(v.videoHeight * 0.38);
+            const srcX = Math.round((v.videoWidth - srcW) / 2);
+            const srcY = Math.round((v.videoHeight - srcH) / 2);
+
+            const targetW = Math.min(1280, srcW);
+            const targetH = Math.max(120, Math.round((srcH * targetW) / srcW));
+
+            if (canvas.width !== targetW || canvas.height !== targetH) {
+              canvas.width = targetW;
+              canvas.height = targetH;
+            }
+
+            ctx.drawImage(v, srcX, srcY, srcW, srcH, 0, 0, targetW, targetH);
+
+            // 1. Detector nativo do navegador (se disponível)
+            if (barcodeDetector) {
+              try {
+                const detected = await barcodeDetector.detect(canvas);
+                if (detected && detected.length > 0 && detected[0].rawValue) {
+                  emitirLeituraSucesso(detected[0].rawValue);
+                  return;
+                }
+              } catch {}
+            }
+
+            // 2. ZXing em resolução alta (sem downsampling para 280px!)
+            const imgData = ctx.getImageData(0, 0, targetW, targetH);
+            const tryRotate = frameCount % 3 === 0;
+            const code = tryDecodeRgba(reader, imgData.data, targetW, targetH, tryRotate);
+            if (code) {
+              emitirLeituraSucesso(code);
+              return;
+            }
+
+            // 3. Em frames alternados, aplica contraste reforçado (ajuda embalagens plásticas brilhosas)
+            if (frameCount % 2 === 0) {
+              const boosted = boostContrastGrayscale(imgData.data);
+              const codeBoost = tryDecodeRgba(reader, boosted, targetW, targetH, false);
+              if (codeBoost) {
+                emitirLeituraSucesso(codeBoost);
+                return;
+              }
+            }
+          }
+
+          if (ativo) {
+            scanTimerRef.current = setTimeout(loopScan, 90);
+          }
         };
 
-        try {
-          await html5QrCode.start(
-            { facingMode: 'environment' },
-            scanConfig,
-            emitirLeituraSucesso,
-            () => {}
-          );
-        } catch (primaryErr) {
-          // Fallback para lista explícita de câmeras (caso facingMode falhe no dispositivo)
-          const cameras = await Html5Qrcode.getCameras();
-          if (!cameras || cameras.length === 0) {
-            throw primaryErr;
-          }
-          const backCam =
-            cameras.find((c) => /back|traseira|rear|environment/i.test(c.label)) ||
-            cameras[cameras.length - 1];
-          await html5QrCode.start(backCam.id, scanConfig, emitirLeituraSucesso, () => {});
-        }
-
-        if (!ativo) return;
-        try {
-          const capabilities = html5QrCode.getRunningTrackCameraCapabilities();
-          const torchFeature = capabilities.torchFeature();
-          setTorchSupported(torchFeature.isSupported());
-        } catch {
-          setTorchSupported(false);
-        }
+        scanTimerRef.current = setTimeout(loopScan, 200);
       } catch (err: any) {
         if (!ativo) return;
-        console.warn('Erro ao abrir câmera contínua:', err);
+        console.warn('Erro ao iniciar câmera:', err);
         const msg =
           err instanceof Error
             ? err.message
@@ -280,40 +486,46 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
             : 'Não foi possível acessar a câmera.';
         setCameraError(msg);
       }
-    }, 150);
+    };
+
+    iniciarCameraAltaDefinicao();
 
     return () => {
       ativo = false;
-      clearTimeout(timer);
-      if (scannerRef.current?.isScanning) {
-        scannerRef.current.stop().catch(() => {});
-      }
-      try {
-        scannerRef.current?.clear();
-      } catch {}
+      pararStreamAtual();
     };
-  }, [hasMediaDevices, isHttpsOrLocalhost]);
+  }, [hasMediaDevices, isHttpsOrLocalhost, cameraIdx]);
 
   const toggleTorch = async () => {
-    if (!scannerRef.current || !torchSupported) return;
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || !torchSupported) return;
     try {
       const nextState = !torchOn;
-      const torchFeature = scannerRef.current
-        .getRunningTrackCameraCapabilities()
-        .torchFeature();
-      await torchFeature.apply(nextState);
+      await track.applyConstraints({
+        advanced: [{ torch: nextState } as any],
+      });
       setTorchOn(nextState);
     } catch {
-      try {
-        const nextState = !torchOn;
-        await scannerRef.current.applyVideoConstraints({
-          advanced: [{ torch: nextState } as MediaTrackConstraintSet],
-        });
-        setTorchOn(nextState);
-      } catch {
-        setTorchSupported(false);
-      }
+      setTorchSupported(false);
     }
+  };
+
+  const alternarZoom = async () => {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || !zoomSupported) return;
+    const steps = [1, 1.5, 2, 2.5].filter(
+      (z) => z >= zoomLimits.min && z <= zoomLimits.max
+    );
+    if (steps.length === 0) return;
+    const currentIdx = steps.findIndex((z) => Math.abs(z - zoomNivel) < 0.2);
+    const nextZoom = steps[(currentIdx + 1) % steps.length];
+    await aplicarZoomNaTrack(track, nextZoom);
+  };
+
+  const trocarLente = () => {
+    if (backCameras.length <= 1) return;
+    setTorchOn(false);
+    setCameraIdx((prev) => (prev + 1) % backCameras.length);
   };
 
   const abrirCameraPorFoto = () => {
@@ -336,7 +548,7 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
       } else {
         playBeep('error');
         setErroFoto(
-          'Não foi possível identificar o código de barras nesta foto. Tente fotografar mais de perto com boa iluminação.'
+          'Não foi possível identificar o código de barras nesta foto. Tente fotografar com o código nítido e bem iluminado.'
         );
       }
     } catch {
@@ -362,7 +574,6 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
 
   return (
     <View style={styles.container}>
-      {/* Input nativo oculto para captura direta da câmera (funciona em HTTP e HTTPS no iOS/Android) */}
       <input
         ref={fileInputRef}
         type="file"
@@ -378,19 +589,26 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
           <X size={26} color="#FFFFFF" />
         </TouchableOpacity>
         <Text style={styles.topTitle}>Leitor de Código de Barras</Text>
-        {torchSupported ? (
-          <TouchableOpacity
-            style={[styles.iconBtn, torchOn && styles.iconBtnActive]}
-            onPress={toggleTorch}
-          >
-            <Flashlight size={22} color="#FFFFFF" />
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 44 }} />
-        )}
+        <View style={styles.topActions}>
+          {backCameras.length > 1 && !modoHttpFallback && !cameraError && (
+            <TouchableOpacity style={styles.iconBtn} onPress={trocarLente}>
+              <RefreshCw size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+          )}
+          {torchSupported && !modoHttpFallback && !cameraError ? (
+            <TouchableOpacity
+              style={[styles.iconBtn, torchOn && styles.iconBtnActive]}
+              onPress={toggleTorch}
+            >
+              <Flashlight size={21} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: 40 }} />
+          )}
+        </View>
       </View>
 
-      {/* Corpo Principal */}
+      {/* Visor Principal */}
       <View style={styles.scannerWrapper}>
         {modoHttpFallback || cameraError ? (
           <View style={styles.errorBox}>
@@ -406,7 +624,7 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
             </Text>
             <Text style={styles.errorTexto}>
               {cameraError
-                ? `${cameraError}\n\nVocê pode ler o código tirando uma foto ou ativar o modo HTTPS.`
+                ? `${cameraError}\n\nVocê pode ler o código tirando uma foto ou tentar novamente.`
                 : 'O navegador no celular exige HTTPS para vídeo contínuo. Use a câmera por foto agora ou abra em HTTPS para leitura contínua.'}
             </Text>
 
@@ -454,39 +672,74 @@ export const WebBarcodeScanner: React.FC<Props> = ({ onCodeScanned, onFechar }) 
             </TouchableOpacity>
           </View>
         ) : (
-          <div
-            id={containerId}
-            style={{
-              width: '100%',
-              maxWidth: '480px',
-              borderRadius: '12px',
-              overflow: 'hidden',
-              backgroundColor: '#000000',
-            }}
-          />
+          <View style={styles.videoFrame}>
+            <video
+              ref={videoRef}
+              onClick={refocarAgora}
+              autoPlay
+              playsInline
+              muted
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                borderRadius: '12px',
+                backgroundColor: '#000000',
+              }}
+            />
+
+            {/* Mira visual sem cortar a zona de silêncio do código EAN-13 */}
+            <View style={styles.overlayGuia} pointerEvents="none">
+              <View style={styles.miraRetangulo}>
+                <View style={styles.linhaLaser} />
+              </View>
+            </View>
+          </View>
         )}
       </View>
 
-      {/* Instruções Inferiores + Botão rápido de foto */}
+      {/* Controles Inferiores (Zoom, Foco, Foto e Dica de Distância) */}
       <View style={styles.bottomBar}>
         {!modoHttpFallback && !cameraError && (
-          <TouchableOpacity
-            style={styles.btnFotoInline}
-            onPress={abrirCameraPorFoto}
-            disabled={processandoFoto}
-          >
-            {processandoFoto ? (
-              <ActivityIndicator color="#FFFFFF" size="small" />
-            ) : (
-              <>
-                <Camera size={16} color="#FFFFFF" />
-                <Text style={styles.btnFotoInlineTexto}>Ler por Foto</Text>
-              </>
+          <View style={styles.controlsRow}>
+            {zoomSupported && (
+              <TouchableOpacity style={styles.pillBtn} onPress={alternarZoom}>
+                <ZoomIn size={16} color="#FFFFFF" />
+                <Text style={styles.pillBtnTexto}>Zoom {zoomNivel.toFixed(1)}x</Text>
+              </TouchableOpacity>
             )}
-          </TouchableOpacity>
+
+            <TouchableOpacity style={styles.pillBtn} onPress={refocarAgora}>
+              <Focus size={16} color="#FFFFFF" />
+              <Text style={styles.pillBtnTexto}>Focar</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.pillBtnGreen}
+              onPress={abrirCameraPorFoto}
+              disabled={processandoFoto}
+            >
+              {processandoFoto ? (
+                <ActivityIndicator color="#FFFFFF" size="small" />
+              ) : (
+                <>
+                  <Camera size={16} color="#FFFFFF" />
+                  <Text style={styles.pillBtnTexto}>Ler por Foto</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
         )}
+
+        {erroFoto && !modoHttpFallback && !cameraError && (
+          <Text style={styles.erroFotoInline}>{erroFoto}</Text>
+        )}
+
         <Text style={styles.bottomInstruction}>
-          Posicione a linha do código de barras dentro da área do visor
+          Afaste ~20 cm para manter foco nítido {resolucaoInfo ? `(${resolucaoInfo})` : ''}
         </Text>
       </View>
     </View>
@@ -504,13 +757,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    paddingHorizontal: 12,
     zIndex: 10,
   },
+  topActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   iconBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -526,8 +784,42 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: 16,
+    padding: 12,
     backgroundColor: '#000000',
+  },
+  videoFrame: {
+    width: '100%',
+    maxWidth: 520,
+    flex: 1,
+    maxHeight: 540,
+    position: 'relative',
+    borderRadius: 12,
+    overflow: 'hidden',
+    backgroundColor: '#000000',
+  },
+  overlayGuia: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  miraRetangulo: {
+    width: '88%',
+    height: '42%',
+    borderWidth: 2,
+    borderColor: 'rgba(0, 200, 83, 0.85)',
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.04)',
+  },
+  linhaLaser: {
+    width: '92%',
+    height: 2,
+    backgroundColor: 'rgba(255, 59, 48, 0.9)',
   },
   errorBox: {
     backgroundColor: '#FFFFFF',
@@ -561,6 +853,11 @@ const styles = StyleSheet.create({
   },
   erroFotoTexto: {
     color: '#BF2600',
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  erroFotoInline: {
+    color: '#FF8F73',
     fontSize: 12,
     textAlign: 'center',
   },
@@ -598,13 +895,6 @@ const styles = StyleSheet.create({
     fontWeight: 'bold',
     fontSize: 14,
   },
-  dicaHttps: {
-    fontSize: 11,
-    color: '#6B778C',
-    textAlign: 'center',
-    marginBottom: 12,
-    lineHeight: 15,
-  },
   btnFecharErro: {
     borderWidth: 1,
     borderColor: '#DFE1E6',
@@ -621,13 +911,20 @@ const styles = StyleSheet.create({
     fontSize: 14,
   },
   bottomBar: {
-    paddingVertical: 16,
-    paddingHorizontal: 20,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     backgroundColor: '#000000',
     alignItems: 'center',
     gap: 10,
   },
-  btnFotoInline: {
+  controlsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  pillBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -636,14 +933,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     borderRadius: 20,
   },
-  btnFotoInlineTexto: {
+  pillBtnGreen: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#00875A',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+  },
+  pillBtnTexto: {
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '600',
   },
   bottomInstruction: {
-    color: '#FFFFFF',
-    fontSize: 13,
+    color: '#D0D7DE',
+    fontSize: 12,
     textAlign: 'center',
   },
 });

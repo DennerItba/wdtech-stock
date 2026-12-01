@@ -120,4 +120,45 @@ export const ApiService = {
 
     return await resp.json();
   },
+
+  async zerarEstoque(): Promise<{
+    sucesso: boolean;
+    jaConcluido?: boolean;
+    jobId?: string;
+    totalZerados: number;
+    backupArquivo?: string | null;
+    mensagem?: string;
+  }> {
+    const config = await StorageService.obterConfig();
+    const resp = await fetch('/api/estoque/zerar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        empresaId: config.empresaId || '1',
+      }),
+    });
+
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `Erro HTTP ${resp.status}`);
+    }
+
+    return await resp.json();
+  },
+
+  async consultarStatusZeragem(jobId: string): Promise<{
+    status: 'RODANDO' | 'CONCLUIDO' | 'ERRO';
+    total: number;
+    processados: number;
+    percentual: number;
+    mensagem?: string;
+    erro?: string | null;
+  }> {
+    const resp = await fetch(`/api/estoque/zerar/status/${encodeURIComponent(jobId)}`);
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.error || `Erro HTTP ${resp.status}`);
+    }
+    return await resp.json();
+  },
 };

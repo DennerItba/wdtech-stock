@@ -872,6 +872,179 @@ app.post('/api/produtos/cadastrar', async (req, res) => {
   }
 });
 
+// 7. Zerar todo o estoque (Estoque Geral = 1) em lotes assíncronos com backup automático e progresso em tempo real
+const zeragemJobs = new Map();
+
+async function executarZeragemEmLotes(jobId, empId, idsParaZerar) {
+  const job = zeragemJobs.get(jobId);
+  if (!job) return;
+
+  const BATCH_SIZE = 300;
+  try {
+    for (let i = 0; i < idsParaZerar.length; i += BATCH_SIZE) {
+      const lote = idsParaZerar.slice(i, i + BATCH_SIZE);
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query("SET LOCAL application_name = 'ANSETUP'");
+        await client.query(
+          `UPDATE public.eq_prod_qtde
+           SET qtde = 0, dt_hr_ult_alteracao = NOW()
+           WHERE id_prod_qtde = ANY($1::bigint[])`,
+          [lote]
+        );
+        const cRes = await client.query('COMMIT');
+        if (cRes.command !== 'COMMIT') {
+          throw new Error(`Lote abortado (${cRes.command}).`);
+        }
+      } catch (batchErr) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {}
+        throw batchErr;
+      } finally {
+        client.release();
+      }
+
+      job.processados = Math.min(idsParaZerar.length, i + lote.length);
+      job.percentual = Math.round((job.processados / idsParaZerar.length) * 100);
+    }
+
+    // Registra cabeçalho de auditoria em eq_audit após concluir todos os lotes
+    try {
+      const funRes = await pool.query(
+        `SELECT COALESCE(
+           (SELECT id_pes_fun FROM public.eq_audit ORDER BY id_audit DESC LIMIT 1),
+           (SELECT id_pes FROM public.fn_pes ORDER BY id_pes ASC LIMIT 1)
+         ) AS id_pes_fun`
+      );
+      const idPesFun = funRes.rows[0].id_pes_fun;
+      await pool.query(
+        `INSERT INTO public.eq_audit
+           (id_audit, id_emp, id_pes_fun, dt_abertura, dt_fechamento, descricao, status, tipo, acumulativa, geral)
+         VALUES
+           (nextval('public.g_id_audit'), $1, $2, CURRENT_DATE, CURRENT_DATE, 'ZERAGEM DE ESTOQUE APP WDTECH', 'FECHADO', 'AUDITORIA', 'NAO', 'SIM')`,
+        [empId, idPesFun]
+      );
+    } catch (auditErr) {
+      console.warn('Aviso ao registrar eq_audit da zeragem:', auditErr.message);
+    }
+
+    const checkZero = await pool.query(
+      'SELECT count(*) AS restantes FROM public.eq_prod_qtde WHERE id_emp = $1 AND id_tipo_estoque = 1 AND qtde <> 0',
+      [empId]
+    );
+    const restantes = parseInt(checkZero.rows[0].restantes, 10) || 0;
+
+    job.status = 'CONCLUIDO';
+    job.percentual = 100;
+    job.restantes = restantes;
+    job.mensagem = `Estoque zerado com sucesso! ${job.total} produto(s) atualizados para 0,000 na Empresa ${empId}.`;
+    console.log(
+      `🧹 [ZERAGEM ANSG CONCLUÍDA] Empresa=${empId} | Zerados=${job.total} | Restantes!=0=${restantes} | Backup=${job.backupArquivo}`
+    );
+  } catch (err) {
+    console.error('Erro na zeragem em lotes:', err);
+    job.status = 'ERRO';
+    job.erro = err.message || 'Falha ao zerar estoque.';
+  }
+}
+
+app.post('/api/estoque/zerar', async (req, res) => {
+  const empId = parseInt(req.body?.empresaId || '1', 10) || 1;
+
+  // Evita dois jobs paralelos de zeragem na mesma empresa
+  for (const existing of zeragemJobs.values()) {
+    if (existing.empresaId === empId && existing.status === 'RODANDO') {
+      return res.json({
+        sucesso: true,
+        jaConcluido: false,
+        jobId: existing.id,
+        totalZerados: existing.total,
+        backupArquivo: existing.backupArquivo,
+      });
+    }
+  }
+
+  try {
+    const snapshotRes = await pool.query(
+      `SELECT id_prod_qtde, id_prod, id_emp, id_tipo_estoque, qtde
+       FROM public.eq_prod_qtde
+       WHERE id_emp = $1 AND id_tipo_estoque = 1 AND qtde <> 0
+       ORDER BY id_prod ASC`,
+      [empId]
+    );
+
+    const totalZerados = snapshotRes.rows.length;
+    if (totalZerados === 0) {
+      return res.json({
+        sucesso: true,
+        jaConcluido: true,
+        totalZerados: 0,
+        backupArquivo: null,
+        mensagem: `O estoque da Empresa ${empId} já estava todo zerado (0,000).`,
+      });
+    }
+
+    const backupDir = path.join(__dirname, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backupArquivo = `estoque_emp${empId}_${stamp}.json`;
+    fs.writeFileSync(
+      path.join(backupDir, backupArquivo),
+      JSON.stringify(
+        {
+          dataHora: new Date().toISOString(),
+          empresaId: empId,
+          totalItens: totalZerados,
+          itens: snapshotRes.rows,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const jobId = `zerar_${empId}_${Date.now()}`;
+    const idsParaZerar = snapshotRes.rows.map((r) => r.id_prod_qtde);
+    zeragemJobs.set(jobId, {
+      id: jobId,
+      empresaId: empId,
+      status: 'RODANDO',
+      total: totalZerados,
+      processados: 0,
+      percentual: 0,
+      backupArquivo,
+      mensagem: '',
+      erro: null,
+    });
+
+    // Dispara em segundo plano para nunca estourar timeout HTTP do Cloudflare/Safari
+    setImmediate(() => {
+      executarZeragemEmLotes(jobId, empId, idsParaZerar);
+    });
+
+    return res.json({
+      sucesso: true,
+      jaConcluido: false,
+      jobId,
+      totalZerados,
+      backupArquivo,
+    });
+  } catch (err) {
+    console.error('Erro ao iniciar zeragem de estoque no ANSG:', err);
+    return res.status(500).json({ error: `Erro ao iniciar zeragem no ANSG: ${err.message}` });
+  }
+});
+
+app.get('/api/estoque/zerar/status/:jobId', (req, res) => {
+  const job = zeragemJobs.get(req.params.jobId);
+  if (!job) {
+    return res.status(404).json({ error: 'Processo de zeragem não encontrado.' });
+  }
+  return res.json(job);
+});
+
 // Download opcional do Certificado Raiz local para iOS/Android
 app.get('/cert/wdtech-ca.crt', (req, res) => {
   const caPath = path.join(__dirname, 'cert', 'wdtech-ca.crt');

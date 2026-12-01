@@ -22,6 +22,7 @@ import {
   Layers,
   AlertTriangle,
   PackagePlus,
+  RotateCcw,
 } from 'lucide-react-native';
 import { ProdutoEstoque, ServerConfig, EanLookupResult } from '../types';
 import { ApiService } from '../services/api';
@@ -61,6 +62,11 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   const [buscandoDadosEan, setBuscandoDadosEan] = useState(false);
   const [modalCadastro, setModalCadastro] = useState(false);
   const [dadosLookupEan, setDadosLookupEan] = useState<EanLookupResult | null>(null);
+
+  // Modal de Zerar Todo o Estoque Antes da Contagem
+  const [modalZerarEstoque, setModalZerarEstoque] = useState(false);
+  const [zerandoEstoque, setZerandoEstoque] = useState(false);
+  const [progressoZerar, setProgressoZerar] = useState('');
 
   // Modal de Feedback de Sucesso
   const [modalSucesso, setModalSucesso] = useState(false);
@@ -151,6 +157,49 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     setErroMsg(null);
     setMsgSucesso(mensagem);
     setModalSucesso(true);
+  };
+
+  const confirmarZerarEstoque = async () => {
+    setZerandoEstoque(true);
+    setProgressoZerar('Gerando backup automático...');
+    try {
+      const resp = await ApiService.zerarEstoque();
+      let mensagemFinal = resp.mensagem || '';
+
+      if (!resp.jaConcluido && resp.jobId) {
+        setProgressoZerar(`Zerando 0 / ${resp.totalZerados} produtos (0%)...`);
+        while (true) {
+          await new Promise((r) => setTimeout(r, 700));
+          const st = await ApiService.consultarStatusZeragem(resp.jobId);
+          setProgressoZerar(
+            `Zerando ${st.processados} / ${st.total} produtos (${st.percentual}%)...`
+          );
+          if (st.status === 'CONCLUIDO') {
+            mensagemFinal =
+              st.mensagem ||
+              `Estoque zerado com sucesso! ${st.total} produto(s) atualizados para 0,000.`;
+            break;
+          }
+          if (st.status === 'ERRO') {
+            throw new Error(st.erro || 'Erro ao processar lote de zeragem.');
+          }
+        }
+      }
+
+      playBeep('success');
+      setModalZerarEstoque(false);
+      setProduto(null);
+      setCodigoInput('');
+      setErroMsg(null);
+      setMsgSucesso(mensagemFinal);
+      setModalSucesso(true);
+    } catch (err: any) {
+      playBeep('error');
+      alert(`Erro ao zerar estoque no banco ANSG: ${err.message || 'Falha de comunicação'}`);
+    } finally {
+      setZerandoEstoque(false);
+      setProgressoZerar('');
+    }
   };
 
   const abrirScanner = () => {
@@ -280,6 +329,17 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
             )}
           </TouchableOpacity>
         </View>
+
+        {/* Ação de Pré-Contagem: Zerar todo o estoque antes de começar */}
+        <TouchableOpacity
+          style={styles.btnZerarEstoque}
+          onPress={() => setModalZerarEstoque(true)}
+        >
+          <RotateCcw size={18} color="#BF2600" />
+          <Text style={styles.btnZerarEstoqueTexto}>
+            Zerar Todo o Estoque Antes da Contagem
+          </Text>
+        </TouchableOpacity>
 
         {/* Mensagem de Erro */}
         {erroMsg && (
@@ -477,6 +537,57 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         onFechar={() => setModalCadastro(false)}
         onProdutoCadastrado={handleProdutoCadastrado}
       />
+
+      {/* Modal de Confirmação: Zerar Todo o Estoque Antes da Contagem (SIM ou NÃO) */}
+      <Modal
+        visible={modalZerarEstoque}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => !zerandoEstoque && setModalZerarEstoque(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalNaoCadContent}>
+            <View style={[styles.warnBadge, { backgroundColor: '#FFEBE6' }]}>
+              <AlertTriangle size={38} color="#BF2600" />
+            </View>
+            <Text style={styles.modalNaoCadTitulo}>Zerar Todo o Estoque?</Text>
+            <Text style={styles.modalNaoCadCodigo}>
+              Empresa: {config.empresaId} | Banco: {config.nomeBanco}
+            </Text>
+            <Text style={styles.modalNaoCadPergunta}>
+              Deseja zerar todo o estoque antes de começar a contagem?
+            </Text>
+            <Text style={styles.zerarAvisoDetalhe}>
+              Todos os produtos do Estoque Geral ficarão com 0,000 (com backup automático salvo no servidor antes da zeragem).
+            </Text>
+
+            {zerandoEstoque ? (
+              <View style={styles.buscandoOnlineBox}>
+                <ActivityIndicator color="#BF2600" size="small" />
+                <Text style={[styles.buscandoOnlineText, { color: '#BF2600' }]}>
+                  {progressoZerar || 'Gerando backup e zerando estoque no ANSG...'}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.modalNaoCadAcoes}>
+                <TouchableOpacity
+                  style={styles.btnNao}
+                  onPress={() => setModalZerarEstoque(false)}
+                >
+                  <Text style={styles.btnNaoTexto}>NÃO</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.btnSim, { backgroundColor: '#BF2600' }]}
+                  onPress={confirmarZerarEstoque}
+                >
+                  <RotateCcw size={18} color="#FFFFFF" />
+                  <Text style={styles.btnSimTexto}>SIM</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal do Leitor de Câmera */}
       <Modal
@@ -885,5 +996,31 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: 'bold',
     fontSize: 15,
+  },
+  btnZerarEstoque: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#FFEBE6',
+    borderWidth: 1,
+    borderColor: '#FFBDAD',
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    marginBottom: 16,
+  },
+  btnZerarEstoqueTexto: {
+    color: '#BF2600',
+    fontWeight: 'bold',
+    fontSize: 14,
+  },
+  zerarAvisoDetalhe: {
+    fontSize: 12,
+    color: '#5E6C84',
+    textAlign: 'center',
+    lineHeight: 17,
+    marginTop: -10,
+    marginBottom: 18,
   },
 });

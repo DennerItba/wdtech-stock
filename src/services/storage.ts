@@ -9,12 +9,12 @@ const STORAGE_KEYS = {
 };
 
 export const DEFAULT_CONFIG: ServerConfig = {
-  servidorIp: '192.168.1.11',
+  servidorIp: '',
   nomeBanco: 'ansg',
-  porta: '3000',
+  porta: '',
   usuarioBanco: 'postgres',
-  empresaId: '1',
-  empresaNome: '1 - DAMI EMBALAGENS',
+  empresaId: '',
+  empresaNome: '',
 };
 
 export const StorageService = {

@@ -50,7 +50,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
     servidorIp: '192.168.1.11',
     porta: '3000',
     empresaId: '1',
-    empresaNome: '1 - DAMI EMBALAGENS',
+    empresaNome: '',
     nomeBanco: 'ansg',
   });
 
@@ -228,7 +228,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         servidorIp: cfg.servidorIp || '192.168.1.11',
         porta: '3000',
         empresaId: cfg.empresaId || '1',
-        empresaNome: cfg.empresaNome || '1 - DAMI EMBALAGENS',
+        empresaNome: cfg.empresaNome || '',
         nomeBanco: cfg.nomeBanco || 'ansg',
       });
     });
@@ -439,6 +439,11 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
           </View>
         </View>
         <View style={styles.headerRight}>
+          {!!config.empresaNome && (
+            <Text style={styles.headerEmpresaTexto} numberOfLines={1}>
+              {config.empresaNome}
+            </Text>
+          )}
           {Platform.OS === 'web' && !jaInstalado && (
             <TouchableOpacity style={styles.btnInstalarHeader} onPress={() => setModalInstalar(true)}>
               <Download size={16} color="#FFFFFF" />
@@ -1328,6 +1333,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+  },
+  headerEmpresaTexto: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+    maxWidth: 140,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
   },
   btnInstalarHeader: {
     flexDirection: 'row',

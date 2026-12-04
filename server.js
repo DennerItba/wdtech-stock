@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const os = require('os');
 const { Pool } = require('pg');
 
 const app = express();
@@ -1276,8 +1277,34 @@ app.use((req, res, next) => {
   next();
 });
 
+function getLocalNetworkIps() {
+  const interfaces = os.networkInterfaces();
+  const ips = [];
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+        ips.push({ interface: name, ip: addr.address });
+      }
+    }
+  }
+  return ips;
+}
+
+app.get('/api/network-info', (req, res) => {
+  const ips = getLocalNetworkIps();
+  res.json({
+    sucesso: true,
+    ips,
+    httpUrls: ips.map((i) => `http://${i.ip}:${PORT}`),
+    httpsUrls: ips.map((i) => `https://${i.ip}:${HTTPS_PORT}`),
+  });
+});
+
 http.createServer(app).listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Servidor HTTP Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
+  const ips = getLocalNetworkIps();
+  ips.forEach((i) => console.log(`   ➜ HTTP  (${i.interface}): http://${i.ip}:${PORT}`));
 });
 
 const keyPath = path.join(__dirname, 'cert', 'server.key');
@@ -1289,6 +1316,8 @@ if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
   };
   https.createServer(tlsOptions, app).listen(HTTPS_PORT, '0.0.0.0', () => {
     console.log(`🔒 Servidor HTTPS Ativo na porta ${HTTPS_PORT} (Câmera Ao Vivo iOS/Android)`);
+    const ips = getLocalNetworkIps();
+    ips.forEach((i) => console.log(`   ➜ HTTPS (${i.interface}): https://${i.ip}:${HTTPS_PORT}`));
   });
 } else {
   console.warn('⚠️ Certificados TLS não encontrados em ./cert; apenas HTTP ativo.');

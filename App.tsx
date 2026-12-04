@@ -3,6 +3,7 @@ import { StyleSheet, View, StatusBar, Modal } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ServerConfig } from './src/types';
 import { StorageService } from './src/services/storage';
+import { ApiService } from './src/services/api';
 import { ConfigScreen } from './src/screens/ConfigScreen';
 import { ConsultaRapidaScreen } from './src/screens/ConsultaRapidaScreen';
 import { UniversalBarcodeScanner } from './src/components/UniversalBarcodeScanner';
@@ -10,14 +11,13 @@ import { UniversalBarcodeScanner } from './src/components/UniversalBarcodeScanne
 type TelaAtual = 'CONSULTA' | 'CONFIG';
 
 export default function App() {
-  // Entra direto na tela de Consulta de Estoque sem pedir login
-  const [tela, setTela] = useState<TelaAtual>('CONSULTA');
+  const [tela, setTela] = useState<TelaAtual>('CONFIG');
   const [config, setConfig] = useState<ServerConfig>({
-    servidorIp: 'localhost',
+    servidorIp: '',
     nomeBanco: 'ansg',
-    porta: '5432',
-    empresaId: '1',
-    empresaNome: '01 - MATRIZ WDTECH',
+    porta: '',
+    empresaId: '',
+    empresaNome: '',
   });
 
   // Scanner de Câmera
@@ -31,6 +31,27 @@ export default function App() {
   const carregarInicial = async () => {
     const cfg = await StorageService.obterConfig();
     setConfig(cfg);
+    if (!cfg.servidorIp || !cfg.empresaId) {
+      setTela('CONFIG');
+      return;
+    }
+    setTela('CONSULTA');
+    try {
+      const status = await ApiService.testarConexao(cfg.servidorIp, cfg.nomeBanco);
+      if (status.sucesso && status.empresas && status.empresas.length > 0) {
+        const empresaAtual =
+          status.empresas.find((e) => e.id === cfg.empresaId) || status.empresas[0];
+        const cfgAtualizada: ServerConfig = {
+          ...cfg,
+          empresaId: empresaAtual.id,
+          empresaNome: empresaAtual.nome,
+        };
+        setConfig(cfgAtualizada);
+        await StorageService.salvarConfig(cfgAtualizada);
+      }
+    } catch (err) {
+      console.warn('Não foi possível atualizar empresa automaticamente:', err);
+    }
   };
 
   const abrirScannerCamera = (callback: (code: string) => void) => {
@@ -57,6 +78,7 @@ export default function App() {
             onSalvo={async () => {
               const cfg = await StorageService.obterConfig();
               setConfig(cfg);
+              setTela('CONSULTA');
             }}
           />
         )}

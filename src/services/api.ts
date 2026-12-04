@@ -47,9 +47,9 @@ export const ApiService = {
     }
 
     return {
-      sucesso: true,
-      mensagem: `Configuração do banco de dados "${nomeBanco}" validada!`,
-      empresas: [{ id: '1', nome: '1 - DAMI EMBALAGENS' }],
+      sucesso: false,
+      mensagem: `Não foi possível conectar ao servidor (${nomeBanco}).`,
+      empresas: [],
     };
   },
 

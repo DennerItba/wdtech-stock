@@ -122,7 +122,8 @@ export const ApiService = {
   },
 
   async enviarAuditoria(
-    item: ItemAuditoria
+    item: ItemAuditoria,
+    ativarProduto = false
   ): Promise<{ sucesso: boolean; mensagem?: string; qtde_anterior?: number; qtde_nova?: number }> {
     const config = await StorageService.obterConfig();
     const base = await getApiBaseUrl();
@@ -134,6 +135,33 @@ export const ApiService = {
       body: JSON.stringify({
         produtoCodigo: item.produtoCodigo,
         quantidadeInformada: item.quantidadeInformada,
+        empresaId: config.empresaId || '1',
+        banco: config.nomeBanco || 'ansg',
+        ativarProduto,
+      }),
+    });
+
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      const err: any = new Error(errData.error || `Erro HTTP ${resp.status}`);
+      err.codigoErro = errData.codigoErro;
+      err.situacao = errData.situacao;
+      throw err;
+    }
+
+    return await resp.json();
+  },
+
+  async ativarProduto(
+    produtoCodigo: string
+  ): Promise<{ sucesso: boolean; mensagem: string; produto: ProdutoEstoque }> {
+    const config = await StorageService.obterConfig();
+    const base = await getApiBaseUrl();
+    const resp = await fetch(`${base}/api/produtos/ativar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...buildPgHeaders(config) },
+      body: JSON.stringify({
+        produtoCodigo,
         empresaId: config.empresaId || '1',
         banco: config.nomeBanco || 'ansg',
       }),

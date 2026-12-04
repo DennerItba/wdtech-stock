@@ -73,6 +73,12 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
   const [modalCadastro, setModalCadastro] = useState(false);
   const [dadosLookupEan, setDadosLookupEan] = useState<EanLookupResult | null>(null);
 
+  // Modal de Produto Inativo (confirmar se deseja colocar ATIVO)
+  const [modalProdutoInativo, setModalProdutoInativo] = useState(false);
+  const [produtoInativoPendente, setProdutoInativoPendente] = useState<ProdutoEstoque | null>(null);
+  const [ativandoProduto, setAtivandoProduto] = useState(false);
+  const [lancarAposAtivar, setLancarAposAtivar] = useState(false);
+
   // Modal de Zerar Todo o Estoque Antes da Contagem
   const [modalZerarEstoque, setModalZerarEstoque] = useState(false);
   const [zerandoEstoque, setZerandoEstoque] = useState(false);
@@ -97,7 +103,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
   const [atualizandoApp, setAtualizandoApp] = useState(false);
 
   useEffect(() => {
-    const APP_VERSION = '1.0.3';
+    const APP_VERSION = '1.0.4';
 
     let clientBundleHash = '';
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -256,8 +262,16 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
     try {
       const prod = await ApiService.consultarProduto(termo);
       if (prod) {
-        playBeep('success');
-        setProduto(prod);
+        const sit = (prod.situacao || 'ATIVO').trim().toUpperCase();
+        if (prod.ativo === false || sit !== 'ATIVO') {
+          playBeep('error');
+          setProdutoInativoPendente(prod);
+          setLancarAposAtivar(false);
+          setModalProdutoInativo(true);
+        } else {
+          playBeep('success');
+          setProduto(prod);
+        }
       } else {
         playBeep('error');
         setEanNaoEncontrado(termo);
@@ -397,8 +411,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
     setModalSucesso(false);
   };
 
-  const confirmarEnvioAuditoria = async () => {
-    if (!produto) return;
+  const executarEnvioAuditoria = async (prodAlvo: ProdutoEstoque, ativarNoEnvio = false) => {
     const qtd = qtdAuditoria.trim() === '' ? NaN : parseQuantidadeInput(qtdAuditoria);
     if (isNaN(qtd) || qtd < 0) {
       alert('Informe uma quantidade válida para a auditoria.');
@@ -408,30 +421,72 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
     setEnviandoAuditoria(true);
     const item = {
       id: Date.now().toString(),
-      produtoCodigo: produto.codigo, // id_prod
-      descricao: produto.descricao,
+      produtoCodigo: prodAlvo.codigo,
+      descricao: prodAlvo.descricao,
       quantidadeInformada: qtd,
       dataHora: new Date().toISOString(),
       usuario: 'OPERADOR',
-      status: 'SINCRONIZADO' as const,
+      status: 'ENVIADO' as const,
     };
 
     try {
-      const resposta = await ApiService.enviarAuditoria(item);
+      const resposta = await ApiService.enviarAuditoria(item, ativarNoEnvio);
       await StorageService.adicionarAuditoria(item);
 
       const qtdConfirmada = resposta.qtde_nova ?? qtd;
-
-      // Fecha modal de digitação e abre confirmação garantida com valor real confirmado no PostgreSQL
+      setProduto({ ...prodAlvo, quantidade: qtdConfirmada, situacao: 'ATIVO', ativo: true });
       setModalAuditoria(false);
       setMsgSucesso(
-        `Quantidade (${formatarQuantidadeAnsg(qtdConfirmada)}) do produto "${produto.descricao}" gravada e confirmada no banco de dados ANSG!`
+        `Quantidade (${formatarQuantidadeAnsg(qtdConfirmada)}) do produto "${prodAlvo.descricao}" gravada e confirmada no banco de dados ANSG!`
       );
       setModalSucesso(true);
     } catch (err: any) {
+      if (err?.codigoErro === 'PRODUTO_INATIVO') {
+        setModalAuditoria(false);
+        setProdutoInativoPendente({
+          ...prodAlvo,
+          situacao: err.situacao || 'INATIVO',
+          ativo: false,
+        });
+        setLancarAposAtivar(true);
+        setModalProdutoInativo(true);
+        return;
+      }
       alert(`Erro ao atualizar banco ANSG: ${err.message || 'Falha de comunicação'}`);
     } finally {
       setEnviandoAuditoria(false);
+    }
+  };
+
+  const confirmarEnvioAuditoria = async () => {
+    if (!produto) return;
+    await executarEnvioAuditoria(produto, false);
+  };
+
+  const confirmarAtivacaoProduto = async () => {
+    if (!produtoInativoPendente) return;
+    setAtivandoProduto(true);
+    try {
+      const res = await ApiService.ativarProduto(produtoInativoPendente.codigo);
+      const prodAtivado = res.produto || {
+        ...produtoInativoPendente,
+        situacao: 'ATIVO',
+        ativo: true,
+      };
+      playBeep('success');
+      setModalProdutoInativo(false);
+      setProdutoInativoPendente(null);
+      setProduto(prodAtivado);
+
+      if (lancarAposAtivar && qtdAuditoria.trim() !== '') {
+        setLancarAposAtivar(false);
+        await executarEnvioAuditoria(prodAtivado, true);
+      }
+    } catch (err: any) {
+      playBeep('error');
+      alert(`Erro ao ativar produto no banco ANSG: ${err.message || 'Falha de comunicação'}`);
+    } finally {
+      setAtivandoProduto(false);
     }
   };
 
@@ -545,6 +600,13 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
             <View style={styles.detailRow}>
               <Text style={styles.detailLabel}>Código (id_prod):</Text>
               <Text style={styles.detailValueBold}>{produto.codigo}</Text>
+            </View>
+
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>Situação:</Text>
+              <View style={styles.situacaoAtivoBadge}>
+                <Text style={styles.situacaoAtivoTexto}>{produto.situacao || 'ATIVO'}</Text>
+              </View>
             </View>
 
             <View style={styles.detailRow}>
@@ -723,6 +785,63 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
         onFechar={() => setModalCadastro(false)}
         onProdutoCadastrado={handleProdutoCadastrado}
       />
+
+      {/* Modal de Produto Inativo (Pergunta se deseja colocar ATIVO) */}
+      <Modal
+        visible={modalProdutoInativo}
+        animationType="fade"
+        transparent={true}
+        onRequestClose={() => !ativandoProduto && setModalProdutoInativo(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalNaoCadContent}>
+            <View style={[styles.warnBadge, { backgroundColor: '#FFF0B3' }]}>
+              <AlertTriangle size={38} color="#FF8B00" />
+            </View>
+            <Text style={styles.modalNaoCadTitulo}>Produto Inativo</Text>
+            {produtoInativoPendente && (
+              <>
+                <Text style={styles.modalNaoCadCodigo}>
+                  {produtoInativoPendente.codigo} - {produtoInativoPendente.descricao}
+                </Text>
+                <Text style={[styles.zerarAvisoDetalhe, { marginBottom: 8 }]}>
+                  Situação atual: {produtoInativoPendente.situacao || 'INATIVO'}
+                  {produtoInativoPendente.ean ? ` | EAN: ${produtoInativoPendente.ean}` : ''}
+                </Text>
+              </>
+            )}
+            <Text style={styles.modalNaoCadPergunta}>
+              Este produto está INATIVO. Deseja colocá-lo como ATIVO?
+            </Text>
+
+            {ativandoProduto ? (
+              <View style={styles.buscandoOnlineBox}>
+                <ActivityIndicator color="#0052cc" size="small" />
+                <Text style={styles.buscandoOnlineText}>Ativando produto no banco ANSG...</Text>
+              </View>
+            ) : (
+              <View style={styles.modalNaoCadAcoes}>
+                <TouchableOpacity
+                  style={styles.btnNao}
+                  onPress={() => {
+                    setModalProdutoInativo(false);
+                    setProdutoInativoPendente(null);
+                    setLancarAposAtivar(false);
+                  }}
+                >
+                  <Text style={styles.btnNaoTexto}>NÃO</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.btnSim, { backgroundColor: '#00875A' }]}
+                  onPress={confirmarAtivacaoProduto}
+                >
+                  <Text style={styles.btnSimTexto}>SIM, ATIVAR</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal de Confirmação: Zerar Todo o Estoque Antes da Contagem (SIM ou NÃO) */}
       <Modal
@@ -1351,6 +1470,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 6,
+  },
+  situacaoAtivoBadge: {
+    backgroundColor: '#E3FCEF',
+    borderWidth: 1,
+    borderColor: '#57D9A3',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 4,
+    alignSelf: 'flex-start',
+  },
+  situacaoAtivoTexto: {
+    color: '#006644',
+    fontSize: 12,
+    fontWeight: 'bold',
   },
   btnInstalarHeader: {
     flexDirection: 'row',

@@ -135,7 +135,91 @@ app.get('/api/database/status', async (req, res) => {
   }
 });
 
-// 2. Consulta de Produtos
+// Helper compartilhado para detalhar produto + situação comercial na empresa
+async function obterDetalheProdutoPorId(db, idProd, empresaId) {
+  const detailQuery = `
+    SELECT 
+      p.id_prod,
+      p.descricao,
+      p.cd_auxiliar,
+      COALESCE(u.sigla, 'UN') as unidade,
+      COALESCE(
+        (SELECT e.ean13 FROM public.eq_prod_ean e WHERE e.id_prod = p.id_prod ORDER BY e.id_prod_ean ASC LIMIT 1),
+        ''
+      ) as ean13,
+      COALESCE(
+        (SELECT r.codigo FROM public.eq_prod_ref r WHERE r.id_prod = p.id_prod ORDER BY r.id_prod_ref ASC LIMIT 1),
+        ''
+      ) as referencia,
+      COALESCE(
+        (
+          SELECT UPPER(ts.descricao)
+          FROM public.eq_prod_com c
+          LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+          WHERE c.id_prod = p.id_prod AND c.id_emp = $2
+          LIMIT 1
+        ),
+        (
+          SELECT UPPER(ts.descricao)
+          FROM public.eq_prod_com c
+          LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+          WHERE c.id_prod = p.id_prod
+          ORDER BY c.id_emp ASC
+          LIMIT 1
+        ),
+        'ATIVO'
+      ) as situacao,
+      COALESCE(
+        (
+          SELECT q.qtde
+          FROM public.eq_prod_qtde q
+          WHERE q.id_prod = p.id_prod AND q.id_emp = $2
+          ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+          LIMIT 1
+        ),
+        (
+          SELECT q.qtde
+          FROM public.eq_prod_qtde q
+          WHERE q.id_prod = p.id_prod
+          ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+          LIMIT 1
+        ),
+        0
+      ) as qtde
+    FROM public.eq_prod p
+    LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
+    WHERE p.id_prod = $1
+  `;
+
+  const detailResult = await db.query(detailQuery, [idProd, empresaId]);
+  if (detailResult.rows.length === 0) return null;
+  const prod = detailResult.rows[0];
+  const situacao = String(prod.situacao || 'ATIVO').trim().toUpperCase();
+  return {
+    codigo: String(prod.id_prod),
+    descricao: prod.descricao,
+    cdAuxiliar: prod.cd_auxiliar || '',
+    referencia: prod.referencia || '',
+    ean: prod.ean13 || '',
+    quantidade: parseFloat(prod.qtde) || 0,
+    unidade: prod.unidade || 'UN',
+    situacao,
+    ativo: situacao === 'ATIVO',
+  };
+}
+
+async function resolverIdSituacaoAtivo(db) {
+  const resSit = await db.query(
+    `SELECT id_tipo_situacao
+     FROM public.tb_tipo_situacao
+     WHERE UPPER(descricao) = 'ATIVO'
+     ORDER BY CASE WHEN id_tipo_situacao = 4 THEN 0 ELSE 1 END, id_tipo_situacao ASC
+     LIMIT 1`
+  );
+  return resSit.rows.length > 0 ? parseInt(resSit.rows[0].id_tipo_situacao, 10) : 4;
+}
+
+// 2. Consulta de Produtos (priorizando ATIVOS; se só existir INATIVO, retorna marcado como ativo=false para confirmação)
 app.get('/api/produtos/consulta', async (req, res) => {
   const termo = (req.query.termo || '').trim();
   const empresaId = parseInt(req.query.empresa || '1', 10);
@@ -146,83 +230,91 @@ app.get('/api/produtos/consulta', async (req, res) => {
 
   try {
     const findIdQuery = `
-      SELECT p.id_prod
+      SELECT
+        p.id_prod,
+        COALESCE(UPPER(ts.descricao), 'ATIVO') AS situacao_emp
       FROM public.eq_prod p
       LEFT JOIN public.eq_prod_ean e ON e.id_prod = p.id_prod
       LEFT JOIN public.eq_prod_ref r ON r.id_prod = p.id_prod
+      LEFT JOIN public.eq_prod_com c ON c.id_prod = p.id_prod AND c.id_emp = $2
+      LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
       WHERE 
         CAST(p.id_prod AS TEXT) = $1
         OR e.ean13 = $1
         OR p.cd_auxiliar = $1
         OR r.codigo = $1
+      ORDER BY
+        CASE WHEN COALESCE(UPPER(ts.descricao), 'ATIVO') = 'ATIVO' THEN 0 ELSE 1 END,
+        p.id_prod DESC
       LIMIT 1
     `;
 
-    const idResult = await pool.query(findIdQuery, [termo]);
+    const idResult = await pool.query(findIdQuery, [termo, empresaId]);
 
     if (idResult.rows.length === 0) {
       return res.status(404).json({ error: `Produto não localizado para "${termo}".` });
     }
 
     const idProd = idResult.rows[0].id_prod;
-
-    const detailQuery = `
-      SELECT 
-        p.id_prod,
-        p.descricao,
-        p.cd_auxiliar,
-        COALESCE(u.sigla, 'UN') as unidade,
-        COALESCE(
-          (SELECT e.ean13 FROM public.eq_prod_ean e WHERE e.id_prod = p.id_prod ORDER BY e.id_prod_ean ASC LIMIT 1),
-          ''
-        ) as ean13,
-        COALESCE(
-          (SELECT r.codigo FROM public.eq_prod_ref r WHERE r.id_prod = p.id_prod ORDER BY r.id_prod_ref ASC LIMIT 1),
-          ''
-        ) as referencia,
-        COALESCE(
-          (
-            SELECT q.qtde
-            FROM public.eq_prod_qtde q
-            WHERE q.id_prod = p.id_prod AND q.id_emp = $2
-            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
-            LIMIT 1
-          ),
-          (
-            SELECT q.qtde
-            FROM public.eq_prod_qtde q
-            WHERE q.id_prod = p.id_prod
-            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
-            LIMIT 1
-          ),
-          0
-        ) as qtde
-      FROM public.eq_prod p
-      LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
-      WHERE p.id_prod = $1
-    `;
-
-    const detailResult = await pool.query(detailQuery, [idProd, empresaId]);
-    const prod = detailResult.rows[0];
-
-    return res.json({
-      codigo: String(prod.id_prod),
-      descricao: prod.descricao,
-      cdAuxiliar: prod.cd_auxiliar || '',
-      referencia: prod.referencia || '',
-      ean: prod.ean13 || '',
-      quantidade: parseFloat(prod.qtde) || 0,
-      unidade: prod.unidade || 'UN',
-    });
+    const detalhe = await obterDetalheProdutoPorId(pool, idProd, empresaId);
+    return res.json(detalhe);
   } catch (error) {
     console.error('Erro na consulta por id_prod no ansg:', error.message);
     return res.status(500).json({ error: error.message });
   }
 });
 
+// 2b. Ativar Produto Inativo (altera situação em eq_prod_com para ATIVO)
+app.post('/api/produtos/ativar', async (req, res) => {
+  const { produtoCodigo, empresaId } = req.body;
+  const idProd = parseInt(produtoCodigo, 10);
+  const empId = parseInt(empresaId || '1', 10);
+
+  if (isNaN(idProd)) {
+    return res.status(400).json({ error: 'Código do produto inválido.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL application_name = 'ANSETUP'");
+
+    const idAtivo = await resolverIdSituacaoAtivo(client);
+    const updEmp = await client.query(
+      `UPDATE public.eq_prod_com
+       SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+       WHERE id_prod = $2 AND id_emp = $3`,
+      [idAtivo, idProd, empId]
+    );
+
+    if (updEmp.rowCount === 0) {
+      await client.query(
+        `UPDATE public.eq_prod_com
+         SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+         WHERE id_prod = $2`,
+        [idAtivo, idProd]
+      );
+    }
+
+    await client.query('COMMIT');
+    const produtoAtualizado = await obterDetalheProdutoPorId(pool, idProd, empId);
+    return res.json({
+      sucesso: true,
+      mensagem: 'Produto ativado com sucesso!',
+      produto: produtoAtualizado,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Erro ao ativar produto no ANSG:', err.message);
+    return res.status(500).json({ error: `Erro ao ativar produto: ${err.message}` });
+  } finally {
+    client.release();
+  }
+});
+
 // 3. Auditoria e Atualização real no ansg
 app.post('/api/auditoria', async (req, res) => {
-  const { produtoCodigo, quantidadeInformada, empresaId } = req.body;
+  const { produtoCodigo, quantidadeInformada, empresaId, ativarProduto } = req.body;
 
   const idProd = parseInt(produtoCodigo, 10);
   const novaQtde = parseFloat(quantidadeInformada);
@@ -249,6 +341,47 @@ app.post('/api/auditoria', async (req, res) => {
     if (prodExists.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: `Produto id_prod=${idProd} não encontrado.` });
+    }
+
+    // Verifica situação ATIVO / INATIVO em eq_prod_com
+    const sitRes = await client.query(
+      `SELECT c.id_prod_com, COALESCE(UPPER(ts.descricao), 'ATIVO') AS situacao
+       FROM public.eq_prod_com c
+       LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+       WHERE c.id_prod = $1
+       ORDER BY CASE WHEN c.id_emp = $2 THEN 0 ELSE 1 END, c.id_emp ASC
+       LIMIT 1
+       FOR UPDATE OF c`,
+      [idProd, empId]
+    );
+
+    if (sitRes.rows.length > 0) {
+      const sitAtual = String(sitRes.rows[0].situacao || 'ATIVO').trim().toUpperCase();
+      if (sitAtual !== 'ATIVO') {
+        if (!ativarProduto) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            codigoErro: 'PRODUTO_INATIVO',
+            situacao: sitAtual,
+            error: `Este produto está ${sitAtual}. Deseja colocá-lo como ATIVO para lançar o estoque?`,
+          });
+        }
+        const idAtivo = await resolverIdSituacaoAtivo(client);
+        const updEmp = await client.query(
+          `UPDATE public.eq_prod_com
+           SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+           WHERE id_prod = $2 AND id_emp = $3`,
+          [idAtivo, idProd, empId]
+        );
+        if (updEmp.rowCount === 0) {
+          await client.query(
+            `UPDATE public.eq_prod_com
+             SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+             WHERE id_prod = $2`,
+            [idAtivo, idProd]
+          );
+        }
+      }
     }
 
     // Bloqueia e obtém exatamente o registro de estoque principal (priorizando id_tipo_estoque = 1)

@@ -80,7 +80,7 @@ app.use('/api', async (req, res, next) => {
       if (ct) res.setHeader('Content-Type', ct);
       return res.send(text);
     } catch (err) {
-      return res.status(502).json({
+      return res.status(422).json({
         sucesso: false,
         mensagem: `Não foi possível alcançar o servidor ${targetServer} (${err.message}).`,
         empresas: [],

@@ -97,7 +97,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAb
   const [atualizandoApp, setAtualizandoApp] = useState(false);
 
   useEffect(() => {
-    const APP_VERSION = '1.0.2';
+    const APP_VERSION = '1.0.3';
 
     let clientBundleHash = '';
     if (Platform.OS === 'web' && typeof document !== 'undefined') {

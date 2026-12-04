@@ -39,20 +39,24 @@ import { formatarQuantidadeAnsg, parseQuantidadeInput } from '../utils/numberFor
 const wdtechLogo = require('../../assets/wdtech-logo.png');
 
 interface Props {
+  config?: ServerConfig;
   onAbrirConfig: () => void;
+  onAbrirCamera?: (callback: (code: string) => void) => void;
 }
 
-export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
+export const ConsultaRapidaScreen: React.FC<Props> = ({ config: propConfig, onAbrirConfig }) => {
   const [codigoInput, setCodigoInput] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [cameraAtiva, setCameraAtiva] = useState(false);
-  const [config, setConfig] = useState<ServerConfig>({
-    servidorIp: '192.168.1.11',
-    porta: '3000',
-    empresaId: '1',
-    empresaNome: '',
-    nomeBanco: 'ansg',
-  });
+  const [config, setConfig] = useState<ServerConfig>(
+    propConfig || {
+      servidorIp: '',
+      porta: '',
+      empresaId: '',
+      empresaNome: '',
+      nomeBanco: 'ansg',
+    }
+  );
 
   const [produto, setProduto] = useState<ProdutoEstoque | null>(null);
   const [erroMsg, setErroMsg] = useState<string | null>(null);
@@ -223,16 +227,20 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
   };
 
   useEffect(() => {
+    if (propConfig) {
+      setConfig(propConfig);
+      return;
+    }
     StorageService.obterConfig().then((cfg) => {
       setConfig({
-        servidorIp: cfg.servidorIp || '192.168.1.11',
-        porta: '3000',
-        empresaId: cfg.empresaId || '1',
+        servidorIp: cfg.servidorIp || '',
+        porta: cfg.porta || '',
+        empresaId: cfg.empresaId || '',
         empresaNome: cfg.empresaNome || '',
         nomeBanco: cfg.nomeBanco || 'ansg',
       });
     });
-  }, []);
+  }, [propConfig]);
 
   const consultar = async (termoParaConsultar?: string) => {
     const termo = (termoParaConsultar ?? codigoInput).trim();
@@ -441,7 +449,7 @@ export const ConsultaRapidaScreen: React.FC<Props> = ({ onAbrirConfig }) => {
         <View style={styles.headerRight}>
           {!!config.empresaNome && (
             <Text style={styles.headerEmpresaTexto} numberOfLines={1}>
-              {config.empresaNome}
+              Empresa: {config.empresaNome}
             </Text>
           )}
           {Platform.OS === 'web' && !jaInstalado && (
@@ -1338,7 +1346,7 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '600',
-    maxWidth: 140,
+    maxWidth: 220,
     backgroundColor: 'rgba(255,255,255,0.16)',
     paddingHorizontal: 8,
     paddingVertical: 4,

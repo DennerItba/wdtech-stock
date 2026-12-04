@@ -5,31 +5,74 @@ const fs = require('fs');
 const http = require('http');
 const https = require('https');
 const os = require('os');
+const { AsyncLocalStorage } = require('async_hooks');
 const { Pool } = require('pg');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Desabilitar cache para APIs para garantir leitura em tempo real do banco ANSG
+const PORT = 3000;
+const ALT_HTTP_PORT = 8888;
+const HTTPS_PORT = 3443;
+
+const poolStorage = new AsyncLocalStorage();
+const poolCache = new Map();
+
+function getOrCreatePool(host, port, database) {
+  const h = (host || '127.0.0.1').trim();
+  const p = Number(port) || 5432;
+  const db = (database || 'ansg').trim();
+  const key = `${h}:${p}:${db}`;
+  if (!poolCache.has(key)) {
+    poolCache.set(
+      key,
+      new Pool({
+        host: h,
+        port: p,
+        database: db,
+        user: process.env.PGUSER || 'postgres',
+        password: process.env.PGPASSWORD || 'atma123@#$',
+        connectionTimeoutMillis: 5000,
+        application_name: 'ANSETUP',
+      })
+    );
+  }
+  return poolCache.get(key);
+}
+
+const defaultPool = getOrCreatePool(
+  process.env.PGHOST || '127.0.0.1',
+  process.env.PGPORT || 5432,
+  process.env.PGDATABASE || 'ansg'
+);
+
+const pool = {
+  query: (...args) => (poolStorage.getStore() || defaultPool).query(...args),
+  connect: () => (poolStorage.getStore() || defaultPool).connect(),
+};
+
+// Desabilitar cache e selecionar pool dinâmico por requisição
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  next();
-});
 
-const PORT = 3000;
-const HTTPS_PORT = 3443;
+  const pgHost = (req.headers['x-pg-host'] || req.query.pgHost || '').toString().trim();
+  const pgPort = (req.headers['x-pg-port'] || req.query.pgPort || '').toString().trim();
+  const pgDatabase = (req.headers['x-pg-database'] || req.query.database || req.query.banco || '')
+    .toString()
+    .trim();
 
-const pool = new Pool({
-  host: '127.0.0.1',
-  port: 5432,
-  database: 'ansg',
-  user: 'postgres',
-  password: 'atma123@#$',
-  connectionTimeoutMillis: 5000,
-  application_name: 'ANSETUP',
+  if (pgHost || pgPort || pgDatabase) {
+    const reqPool = getOrCreatePool(
+      pgHost || process.env.PGHOST || '127.0.0.1',
+      pgPort || process.env.PGPORT || 5432,
+      pgDatabase || process.env.PGDATABASE || 'ansg'
+    );
+    return poolStorage.run(reqPool, next);
+  }
+  return next();
 });
 
 // 1. Status e Empresas do ansg
@@ -1305,6 +1348,14 @@ http.createServer(app).listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Servidor HTTP Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
   const ips = getLocalNetworkIps();
   ips.forEach((i) => console.log(`   ➜ HTTP  (${i.interface}): http://${i.ip}:${PORT}`));
+});
+
+const altServer = http.createServer(app);
+altServer.on('error', (err) => {
+  if (err.code !== 'EADDRINUSE') console.warn(`⚠️ Porta ${ALT_HTTP_PORT} indisponível:`, err.message);
+});
+altServer.listen(ALT_HTTP_PORT, '0.0.0.0', () => {
+  console.log(`🚀 Servidor HTTP Alternativo Ativo na porta ${ALT_HTTP_PORT}`);
 });
 
 const keyPath = path.join(__dirname, 'cert', 'server.key');

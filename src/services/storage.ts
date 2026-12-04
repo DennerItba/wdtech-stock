@@ -31,7 +31,7 @@ export const StorageService = {
         ...DEFAULT_CONFIG,
         ...parsed,
         nomeBanco: parsed.nomeBanco || 'ansg',
-        porta: parsed.porta || '5432',
+        porta: parsed.porta || '',
       };
     } catch {
       return DEFAULT_CONFIG;
@@ -79,5 +79,18 @@ export const StorageService = {
     const lista = await this.obterItensAuditoria();
     lista.unshift(item);
     await this.salvarItensAuditoria(lista);
+  },
+
+  async limparConfig(): Promise<void> {
+    await AsyncStorage.removeItem(STORAGE_KEYS.CONFIG);
+  },
+
+  async limparTudo(): Promise<void> {
+    await AsyncStorage.multiRemove([
+      STORAGE_KEYS.CONFIG,
+      STORAGE_KEYS.USER,
+      STORAGE_KEYS.AUDITORIA,
+      STORAGE_KEYS.CACHE_PRODUTOS,
+    ]);
   },
 };

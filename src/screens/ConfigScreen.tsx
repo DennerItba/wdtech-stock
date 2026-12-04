@@ -1,14 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  ActivityIndicator,
-  Alert,
-  ScrollView,
-} from 'react-native';
+import { Platform, View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, ScrollView } from 'react-native';
 import { ServerConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { ApiService } from '../services/api';
@@ -20,18 +11,16 @@ interface Props {
 }
 
 export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
-  const [ip, setIp] = useState('192.168.x.x');
+  const [ip, setIp] = useState('');
   const [nomeBanco, setNomeBanco] = useState('ansg');
-  const [porta, setPorta] = useState('8888');
-  const [empresaId, setEmpresaId] = useState('1');
-  const [empresaNome, setEmpresaNome] = useState('1 - AMOR & ARTE PADARIA');
-  const [empresasDisponiveis, setEmpresasDisponiveis] = useState<Array<{ id: string; nome: string }>>([
-    { id: '1', nome: '1 - AMOR & ARTE PADARIA' },
-    { id: '2', nome: '2 - AMOR & ARTE' },
-  ]);
+  const [porta, setPorta] = useState('');
+  const [empresaId, setEmpresaId] = useState('');
+  const [empresaNome, setEmpresaNome] = useState('');
+  const [empresasDisponiveis, setEmpresasDisponiveis] = useState<Array<{ id: string; nome: string }>>([]);
   const [conectando, setConectando] = useState(false);
   const [conectado, setConectado] = useState(false);
   const [dropdownAberto, setDropdownAberto] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ tipo: 'ok' | 'erro'; texto: string } | null>(null);
 
   useEffect(() => {
     carregar();
@@ -39,43 +28,98 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
 
   const carregar = async () => {
     const config = await StorageService.obterConfig();
-    setIp(config.servidorIp || '192.168.1.11');
+    setIp(config.servidorIp || '');
     setNomeBanco(config.nomeBanco || 'ansg');
-    setPorta(config.porta || '8888');
-    setEmpresaId(config.empresaId || '1');
-    setEmpresaNome(config.empresaNome || '1 - AMOR & ARTE PADARIA');
+    setPorta(config.porta || '');
+    setEmpresaId(config.empresaId || '');
+    setEmpresaNome(config.empresaNome || '');
+    if (config.empresaId && config.empresaNome) {
+      setEmpresasDisponiveis([{ id: config.empresaId, nome: config.empresaNome }]);
+    } else {
+      setEmpresasDisponiveis([]);
+    }
+  };
+
+  const mostrarAlerta = (titulo: string, msg: string) => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.alert(`${titulo}: ${msg}`);
+    } else {
+      Alert.alert(titulo, msg);
+    }
   };
 
   const handleConectar = async () => {
-    if (!ip.trim() || ip === '192.168.x.x') {
-      Alert.alert('Atenção', 'Informe o IP do servidor.');
+    const ipLimpo = ip.trim();
+    const portaLimpa = porta.trim() || '3000';
+    const bancoLimpo = nomeBanco.trim() || 'ansg';
+
+    if (!ipLimpo) {
+      setStatusMsg({ tipo: 'erro', texto: 'Informe o IP ou endereço do servidor.' });
+      mostrarAlerta('Atenção', 'Informe o IP do servidor.');
       return;
     }
 
     setConectando(true);
     setConectado(false);
+    setStatusMsg(null);
+    setEmpresasDisponiveis([]);
+    setEmpresaId('');
+    setEmpresaNome('');
 
     try {
-      const res = await ApiService.testarConexao(ip, nomeBanco);
-      if (res.empresas && res.empresas.length > 0) {
+      const res = await ApiService.testarConexao(ipLimpo, bancoLimpo, portaLimpa);
+      if (res.sucesso && res.empresas && res.empresas.length > 0) {
         setEmpresasDisponiveis(res.empresas);
         setEmpresaId(res.empresas[0].id);
         setEmpresaNome(res.empresas[0].nome);
+        setConectado(true);
+        setDropdownAberto(true);
+        setStatusMsg({
+          tipo: 'ok',
+          texto: `Conectado ao banco "${bancoLimpo}". ${res.empresas.length} empresa(s) encontrada(s) em cg_emp.`,
+        });
+      } else {
+        setStatusMsg({
+          tipo: 'erro',
+          texto: res.mensagem || 'Nenhuma empresa encontrada na tabela cg_emp.',
+        });
+        mostrarAlerta('Erro', res.mensagem || 'Nenhuma empresa encontrada na tabela cg_emp.');
       }
-      setConectado(true);
-      setDropdownAberto(true);
     } catch {
-      Alert.alert('Erro', 'Não foi possível conectar ao servidor e carregar as empresas.');
+      setStatusMsg({ tipo: 'erro', texto: 'Não foi possível conectar ao servidor.' });
+      mostrarAlerta('Erro', 'Não foi possível conectar ao servidor e carregar as empresas.');
     } finally {
       setConectando(false);
     }
   };
 
+  const handleLimpar = async () => {
+    await StorageService.limparTudo();
+    setIp('');
+    setPorta('');
+    setNomeBanco('ansg');
+    setEmpresaId('');
+    setEmpresaNome('');
+    setEmpresasDisponiveis([]);
+    setConectado(false);
+    setDropdownAberto(false);
+    setStatusMsg(null);
+  };
+
   const salvar = async () => {
+    if (!ip.trim()) {
+      mostrarAlerta('Atenção', 'Informe o IP do servidor e clique em Conectar.');
+      return;
+    }
+    if (!empresaId) {
+      mostrarAlerta('Atenção', 'Clique em Conectar e selecione uma empresa cadastrada.');
+      return;
+    }
+
     const config: ServerConfig = {
       servidorIp: ip.trim(),
-      nomeBanco: nomeBanco.trim(),
-      porta: porta.trim() || '8888',
+      nomeBanco: nomeBanco.trim() || 'ansg',
+      porta: porta.trim() || '3000',
       empresaId,
       empresaNome,
     };
@@ -106,7 +150,7 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
             style={styles.fieldInput}
             value={ip}
             onChangeText={setIp}
-            placeholder="192.168.x.x"
+            placeholder="Ex: 192.168.1.215"
             placeholderTextColor="#888888"
             autoCapitalize="none"
             autoCorrect={false}
@@ -120,13 +164,27 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
             style={styles.fieldInput}
             value={porta}
             onChangeText={setPorta}
-            placeholder="8888"
+            placeholder="Ex: 3000 ou 5432"
             placeholderTextColor="#888888"
             keyboardType="numeric"
           />
         </View>
 
-        {/* Botão Conectar - Exatamente como na foto */}
+        {/* Campo Banco de Dados */}
+        <View style={styles.fieldGroup}>
+          <Text style={styles.fieldLabel}>Banco de Dados</Text>
+          <TextInput
+            style={styles.fieldInput}
+            value={nomeBanco}
+            onChangeText={setNomeBanco}
+            placeholder="ansg"
+            placeholderTextColor="#888888"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        </View>
+
+        {/* Botão Conectar */}
         <TouchableOpacity
           style={[styles.btnConectar, conectando && styles.btnDesabilitado]}
           onPress={handleConectar}
@@ -139,6 +197,14 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
           )}
         </TouchableOpacity>
 
+        {statusMsg && (
+          <View style={[styles.statusBox, statusMsg.tipo === 'ok' ? styles.statusBoxOk : styles.statusBoxErro]}>
+            <Text style={statusMsg.tipo === 'ok' ? styles.statusTextoOk : styles.statusTextoErro}>
+              {statusMsg.texto}
+            </Text>
+          </View>
+        )}
+
         {/* Campo Empresa com Dropdown */}
         <View style={styles.empresaSection}>
           <Text style={styles.fieldLabel}>Empresa</Text>
@@ -146,7 +212,9 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
             style={styles.comboEmpresa}
             onPress={() => setDropdownAberto(!dropdownAberto)}
           >
-            <Text style={styles.comboEmpresaTexto}>{empresaNome}</Text>
+            <Text style={[styles.comboEmpresaTexto, !empresaNome && { color: '#888888' }]}>
+              {empresaNome || 'Conecte para buscar na tabela cg_emp'}
+            </Text>
             <ChevronDown size={20} color="#777777" />
           </TouchableOpacity>
 
@@ -180,6 +248,10 @@ export const ConfigScreen: React.FC<Props> = ({ onVoltar, onSalvo }) => {
             </View>
           )}
         </View>
+
+        <TouchableOpacity style={styles.btnLimpar} onPress={handleLimpar}>
+          <Text style={styles.btnLimparTexto}>Limpar Configuração</Text>
+        </TouchableOpacity>
       </ScrollView>
     </View>
   );
@@ -295,5 +367,40 @@ const styles = StyleSheet.create({
   dropdownItemTextoSelecionado: {
     color: '#0052cc',
     fontWeight: 'bold',
+  },
+  statusBox: {
+    padding: 12,
+    borderRadius: 6,
+    marginBottom: 16,
+  },
+  statusBoxOk: {
+    backgroundColor: '#E3FCEF',
+    borderWidth: 1,
+    borderColor: '#57D9A3',
+  },
+  statusBoxErro: {
+    backgroundColor: '#FFEBE6',
+    borderWidth: 1,
+    borderColor: '#FF8F73',
+  },
+  statusTextoOk: {
+    color: '#006644',
+    fontSize: 13,
+  },
+  statusTextoErro: {
+    color: '#BF2600',
+    fontSize: 13,
+  },
+  btnLimpar: {
+    marginTop: 28,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#CCCCCC',
+  },
+  btnLimparTexto: {
+    color: '#666666',
+    fontSize: 14,
   },
 });

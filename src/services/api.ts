@@ -2,6 +2,12 @@ import { Platform } from 'react-native';
 import { ServerConfig, ProdutoEstoque, ItemAuditoria, EanLookupResult, NcmItem, NovoProdutoPayload } from '../types';
 import { StorageService } from './storage';
 
+function isSameWebHost(host: string): boolean {
+  if (typeof window === 'undefined') return true;
+  if (!host || host === 'localhost' || host === '127.0.0.1') return true;
+  return host === window.location.hostname;
+}
+
 function buildBaseUrl(ipInput?: string, portaInput?: string): string {
   const host = (ipInput || '').trim();
   const porta = (portaInput || '').trim();
@@ -11,14 +17,14 @@ function buildBaseUrl(ipInput?: string, portaInput?: string): string {
   }
 
   if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined') {
-      const sameHost = !host || host === 'localhost' || host === '127.0.0.1' || host === window.location.hostname;
-      if (sameHost || window.location.protocol === 'https:' || porta === '5432') {
-        return '';
-      }
-      return `http://${host}:${porta || '3000'}`;
+    if (isSameWebHost(host) || porta === '5432') {
+      return '';
     }
-    return '';
+    if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
+      // Em HTTPS, evita Mixed Content e delega o destino via x-target-server para o backend
+      return '';
+    }
+    return `http://${host}:${porta || '3000'}`;
   }
 
   if (!host) return '';
@@ -28,10 +34,23 @@ function buildBaseUrl(ipInput?: string, portaInput?: string): string {
 
 function buildPgHeaders(config: Partial<ServerConfig>): Record<string, string> {
   const headers: Record<string, string> = {};
-  if (config.porta === '5432' && config.servidorIp) {
-    headers['x-pg-host'] = config.servidorIp.trim();
+  const host = (config.servidorIp || '').trim();
+  const porta = (config.porta || '').trim();
+
+  if (porta === '5432' && host) {
+    headers['x-pg-host'] = host;
     headers['x-pg-port'] = '5432';
+  } else if (
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    host &&
+    !isSameWebHost(host) &&
+    !host.startsWith('http')
+  ) {
+    headers['x-target-server'] = `http://${host}:${porta || '3000'}`;
   }
+
   if (config.nomeBanco) {
     headers['x-pg-database'] = config.nomeBanco.trim();
   }

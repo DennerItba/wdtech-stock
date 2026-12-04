@@ -52,11 +52,41 @@ const pool = {
   connect: () => (poolStorage.getStore() || defaultPool).connect(),
 };
 
-// Desabilitar cache e selecionar pool dinâmico por requisição
-app.use('/api', (req, res, next) => {
+// Desabilitar cache, redirecionar para servidor remoto (se x-target-server) e selecionar pool dinâmico
+app.use('/api', async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+
+  const targetServer = (req.headers['x-target-server'] || '').toString().trim().replace(/\/+$/, '');
+  if (targetServer && /^https?:\/\//i.test(targetServer)) {
+    try {
+      const targetUrl = `${targetServer}${req.originalUrl}`;
+      const fetchOpts = {
+        method: req.method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(req.headers['x-pg-database'] ? { 'x-pg-database': String(req.headers['x-pg-database']) } : {}),
+        },
+        signal: AbortSignal.timeout(5000),
+      };
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
+        fetchOpts.body = JSON.stringify(req.body);
+      }
+      const proxyResp = await fetch(targetUrl, fetchOpts);
+      const text = await proxyResp.text();
+      res.status(proxyResp.status);
+      const ct = proxyResp.headers.get('content-type');
+      if (ct) res.setHeader('Content-Type', ct);
+      return res.send(text);
+    } catch (err) {
+      return res.status(502).json({
+        sucesso: false,
+        mensagem: `Não foi possível alcançar o servidor ${targetServer} (${err.message}).`,
+        empresas: [],
+      });
+    }
+  }
 
   const pgHost = (req.headers['x-pg-host'] || req.query.pgHost || '').toString().trim();
   const pgPort = (req.headers['x-pg-port'] || req.query.pgPort || '').toString().trim();

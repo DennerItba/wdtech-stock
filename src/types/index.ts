@@ -30,7 +30,9 @@ export interface ProdutoEstoque {
   descricao: string;
   quantidade: number;
   unidade?: string;
-  localizacao: LocalizacaoEstoque;
+  situacao?: string;
+  ativo?: boolean;
+  localizacao?: LocalizacaoEstoque;
 }
 
 export interface ItemAuditoria {

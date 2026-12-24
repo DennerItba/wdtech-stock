@@ -9,7 +9,9 @@ import {
   Modal,
   ActivityIndicator,
   Image,
+  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   X,
   CheckCircle2,
@@ -37,6 +39,7 @@ export const CadastroProdutoModal: React.FC<Props> = ({
   onFechar,
   onProdutoCadastrado,
 }) => {
+  const insets = useSafeAreaInsets();
   const [ean, setEan] = useState('');
   const [descricao, setDescricao] = useState('');
   const [marcaNome, setMarcaNome] = useState('GERAL');
@@ -179,7 +182,12 @@ export const CadastroProdutoModal: React.FC<Props> = ({
     <Modal visible={visible} animationType="slide" onRequestClose={onFechar}>
       <View style={styles.container}>
         {/* Header */}
-        <View style={styles.header}>
+        <View
+          style={[
+            styles.header,
+            { paddingTop: Platform.OS === 'web' ? 14 : Math.max(insets.top, 12) + 8 },
+          ]}
+        >
           <View style={styles.headerLeft}>
             <PackagePlus size={22} color="#FFFFFF" />
             <Text style={styles.headerTitle}>Cadastro Rápido de Produto</Text>

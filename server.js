@@ -4,31 +4,106 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
+const os = require('os');
+const { AsyncLocalStorage } = require('async_hooks');
 const { Pool } = require('pg');
+const QRCode = require('qrcode');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Desabilitar cache para APIs para garantir leitura em tempo real do banco ANSG
-app.use('/api', (req, res, next) => {
+const PORT = 3000;
+const ALT_HTTP_PORT = 8888;
+const HTTPS_PORT = 3443;
+
+const poolStorage = new AsyncLocalStorage();
+const poolCache = new Map();
+
+function getOrCreatePool(host, port, database) {
+  const h = (host || '127.0.0.1').trim();
+  const p = Number(port) || 5432;
+  const db = (database || 'ansg').trim();
+  const key = `${h}:${p}:${db}`;
+  if (!poolCache.has(key)) {
+    poolCache.set(
+      key,
+      new Pool({
+        host: h,
+        port: p,
+        database: db,
+        user: process.env.PGUSER || 'postgres',
+        password: process.env.PGPASSWORD || 'atma123@#$',
+        connectionTimeoutMillis: 5000,
+        application_name: 'ANSETUP',
+      })
+    );
+  }
+  return poolCache.get(key);
+}
+
+const defaultPool = getOrCreatePool(
+  process.env.PGHOST || '127.0.0.1',
+  process.env.PGPORT || 5432,
+  process.env.PGDATABASE || 'ansg'
+);
+
+const pool = {
+  query: (...args) => (poolStorage.getStore() || defaultPool).query(...args),
+  connect: () => (poolStorage.getStore() || defaultPool).connect(),
+};
+
+// Desabilitar cache, redirecionar para servidor remoto (se x-target-server) e selecionar pool dinâmico
+app.use('/api', async (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
-  next();
-});
 
-const PORT = 3000;
-const HTTPS_PORT = 3443;
+  const targetServer = (req.headers['x-target-server'] || '').toString().trim().replace(/\/+$/, '');
+  if (targetServer && /^https?:\/\//i.test(targetServer)) {
+    try {
+      const targetUrl = `${targetServer}${req.originalUrl}`;
+      const fetchOpts = {
+        method: req.method,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(req.headers['x-pg-database'] ? { 'x-pg-database': String(req.headers['x-pg-database']) } : {}),
+        },
+        signal: AbortSignal.timeout(5000),
+      };
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.body) {
+        fetchOpts.body = JSON.stringify(req.body);
+      }
+      const proxyResp = await fetch(targetUrl, fetchOpts);
+      const text = await proxyResp.text();
+      res.status(proxyResp.status);
+      const ct = proxyResp.headers.get('content-type');
+      if (ct) res.setHeader('Content-Type', ct);
+      return res.send(text);
+    } catch (err) {
+      return res.status(422).json({
+        sucesso: false,
+        mensagem: `Não foi possível alcançar o servidor ${targetServer} (${err.message}).`,
+        empresas: [],
+      });
+    }
+  }
 
-const pool = new Pool({
-  host: '127.0.0.1',
-  port: 5432,
-  database: 'ansg',
-  user: 'postgres',
-  password: 'atma123@#$',
-  connectionTimeoutMillis: 5000,
-  application_name: 'ANSETUP',
+  const pgHost = (req.headers['x-pg-host'] || req.query.pgHost || '').toString().trim();
+  const pgPort = (req.headers['x-pg-port'] || req.query.pgPort || '').toString().trim();
+  const pgDatabase = (req.headers['x-pg-database'] || req.query.database || req.query.banco || '')
+    .toString()
+    .trim();
+
+  if (pgHost || pgPort || pgDatabase) {
+    const reqPool = getOrCreatePool(
+      pgHost || process.env.PGHOST || '127.0.0.1',
+      pgPort || process.env.PGPORT || 5432,
+      pgDatabase || process.env.PGDATABASE || 'ansg'
+    );
+    return poolStorage.run(reqPool, next);
+  }
+  return next();
 });
 
 // 1. Status e Empresas do ansg
@@ -61,7 +136,91 @@ app.get('/api/database/status', async (req, res) => {
   }
 });
 
-// 2. Consulta de Produtos
+// Helper compartilhado para detalhar produto + situação comercial na empresa
+async function obterDetalheProdutoPorId(db, idProd, empresaId) {
+  const detailQuery = `
+    SELECT 
+      p.id_prod,
+      p.descricao,
+      p.cd_auxiliar,
+      COALESCE(u.sigla, 'UN') as unidade,
+      COALESCE(
+        (SELECT e.ean13 FROM public.eq_prod_ean e WHERE e.id_prod = p.id_prod ORDER BY e.id_prod_ean ASC LIMIT 1),
+        ''
+      ) as ean13,
+      COALESCE(
+        (SELECT r.codigo FROM public.eq_prod_ref r WHERE r.id_prod = p.id_prod ORDER BY r.id_prod_ref ASC LIMIT 1),
+        ''
+      ) as referencia,
+      COALESCE(
+        (
+          SELECT UPPER(ts.descricao)
+          FROM public.eq_prod_com c
+          LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+          WHERE c.id_prod = p.id_prod AND c.id_emp = $2
+          LIMIT 1
+        ),
+        (
+          SELECT UPPER(ts.descricao)
+          FROM public.eq_prod_com c
+          LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+          WHERE c.id_prod = p.id_prod
+          ORDER BY c.id_emp ASC
+          LIMIT 1
+        ),
+        'ATIVO'
+      ) as situacao,
+      COALESCE(
+        (
+          SELECT q.qtde
+          FROM public.eq_prod_qtde q
+          WHERE q.id_prod = p.id_prod AND q.id_emp = $2
+          ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+          LIMIT 1
+        ),
+        (
+          SELECT q.qtde
+          FROM public.eq_prod_qtde q
+          WHERE q.id_prod = p.id_prod
+          ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
+          LIMIT 1
+        ),
+        0
+      ) as qtde
+    FROM public.eq_prod p
+    LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
+    WHERE p.id_prod = $1
+  `;
+
+  const detailResult = await db.query(detailQuery, [idProd, empresaId]);
+  if (detailResult.rows.length === 0) return null;
+  const prod = detailResult.rows[0];
+  const situacao = String(prod.situacao || 'ATIVO').trim().toUpperCase();
+  return {
+    codigo: String(prod.id_prod),
+    descricao: prod.descricao,
+    cdAuxiliar: prod.cd_auxiliar || '',
+    referencia: prod.referencia || '',
+    ean: prod.ean13 || '',
+    quantidade: parseFloat(prod.qtde) || 0,
+    unidade: prod.unidade || 'UN',
+    situacao,
+    ativo: situacao === 'ATIVO',
+  };
+}
+
+async function resolverIdSituacaoAtivo(db) {
+  const resSit = await db.query(
+    `SELECT id_tipo_situacao
+     FROM public.tb_tipo_situacao
+     WHERE UPPER(descricao) = 'ATIVO'
+     ORDER BY CASE WHEN id_tipo_situacao = 4 THEN 0 ELSE 1 END, id_tipo_situacao ASC
+     LIMIT 1`
+  );
+  return resSit.rows.length > 0 ? parseInt(resSit.rows[0].id_tipo_situacao, 10) : 4;
+}
+
+// 2. Consulta de Produtos (priorizando ATIVOS; se só existir INATIVO, retorna marcado como ativo=false para confirmação)
 app.get('/api/produtos/consulta', async (req, res) => {
   const termo = (req.query.termo || '').trim();
   const empresaId = parseInt(req.query.empresa || '1', 10);
@@ -72,83 +231,91 @@ app.get('/api/produtos/consulta', async (req, res) => {
 
   try {
     const findIdQuery = `
-      SELECT p.id_prod
+      SELECT
+        p.id_prod,
+        COALESCE(UPPER(ts.descricao), 'ATIVO') AS situacao_emp
       FROM public.eq_prod p
       LEFT JOIN public.eq_prod_ean e ON e.id_prod = p.id_prod
       LEFT JOIN public.eq_prod_ref r ON r.id_prod = p.id_prod
+      LEFT JOIN public.eq_prod_com c ON c.id_prod = p.id_prod AND c.id_emp = $2
+      LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
       WHERE 
         CAST(p.id_prod AS TEXT) = $1
         OR e.ean13 = $1
         OR p.cd_auxiliar = $1
         OR r.codigo = $1
+      ORDER BY
+        CASE WHEN COALESCE(UPPER(ts.descricao), 'ATIVO') = 'ATIVO' THEN 0 ELSE 1 END,
+        p.id_prod DESC
       LIMIT 1
     `;
 
-    const idResult = await pool.query(findIdQuery, [termo]);
+    const idResult = await pool.query(findIdQuery, [termo, empresaId]);
 
     if (idResult.rows.length === 0) {
       return res.status(404).json({ error: `Produto não localizado para "${termo}".` });
     }
 
     const idProd = idResult.rows[0].id_prod;
-
-    const detailQuery = `
-      SELECT 
-        p.id_prod,
-        p.descricao,
-        p.cd_auxiliar,
-        COALESCE(u.sigla, 'UN') as unidade,
-        COALESCE(
-          (SELECT e.ean13 FROM public.eq_prod_ean e WHERE e.id_prod = p.id_prod ORDER BY e.id_prod_ean ASC LIMIT 1),
-          ''
-        ) as ean13,
-        COALESCE(
-          (SELECT r.codigo FROM public.eq_prod_ref r WHERE r.id_prod = p.id_prod ORDER BY r.id_prod_ref ASC LIMIT 1),
-          ''
-        ) as referencia,
-        COALESCE(
-          (
-            SELECT q.qtde
-            FROM public.eq_prod_qtde q
-            WHERE q.id_prod = p.id_prod AND q.id_emp = $2
-            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
-            LIMIT 1
-          ),
-          (
-            SELECT q.qtde
-            FROM public.eq_prod_qtde q
-            WHERE q.id_prod = p.id_prod
-            ORDER BY CASE WHEN q.id_tipo_estoque = 1 THEN 0 ELSE 1 END, q.id_tipo_estoque ASC
-            LIMIT 1
-          ),
-          0
-        ) as qtde
-      FROM public.eq_prod p
-      LEFT JOIN public.tb_unid u ON u.id_unid = p.id_unid_v
-      WHERE p.id_prod = $1
-    `;
-
-    const detailResult = await pool.query(detailQuery, [idProd, empresaId]);
-    const prod = detailResult.rows[0];
-
-    return res.json({
-      codigo: String(prod.id_prod),
-      descricao: prod.descricao,
-      cdAuxiliar: prod.cd_auxiliar || '',
-      referencia: prod.referencia || '',
-      ean: prod.ean13 || '',
-      quantidade: parseFloat(prod.qtde) || 0,
-      unidade: prod.unidade || 'UN',
-    });
+    const detalhe = await obterDetalheProdutoPorId(pool, idProd, empresaId);
+    return res.json(detalhe);
   } catch (error) {
     console.error('Erro na consulta por id_prod no ansg:', error.message);
     return res.status(500).json({ error: error.message });
   }
 });
 
+// 2b. Ativar Produto Inativo (altera situação em eq_prod_com para ATIVO)
+app.post('/api/produtos/ativar', async (req, res) => {
+  const { produtoCodigo, empresaId } = req.body;
+  const idProd = parseInt(produtoCodigo, 10);
+  const empId = parseInt(empresaId || '1', 10);
+
+  if (isNaN(idProd)) {
+    return res.status(400).json({ error: 'Código do produto inválido.' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query("SET LOCAL application_name = 'ANSETUP'");
+
+    const idAtivo = await resolverIdSituacaoAtivo(client);
+    const updEmp = await client.query(
+      `UPDATE public.eq_prod_com
+       SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+       WHERE id_prod = $2 AND id_emp = $3`,
+      [idAtivo, idProd, empId]
+    );
+
+    if (updEmp.rowCount === 0) {
+      await client.query(
+        `UPDATE public.eq_prod_com
+         SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+         WHERE id_prod = $2`,
+        [idAtivo, idProd]
+      );
+    }
+
+    await client.query('COMMIT');
+    const produtoAtualizado = await obterDetalheProdutoPorId(pool, idProd, empId);
+    return res.json({
+      sucesso: true,
+      mensagem: 'Produto ativado com sucesso!',
+      produto: produtoAtualizado,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Erro ao ativar produto no ANSG:', err.message);
+    return res.status(500).json({ error: `Erro ao ativar produto: ${err.message}` });
+  } finally {
+    client.release();
+  }
+});
+
 // 3. Auditoria e Atualização real no ansg
 app.post('/api/auditoria', async (req, res) => {
-  const { produtoCodigo, quantidadeInformada, empresaId } = req.body;
+  const { produtoCodigo, quantidadeInformada, empresaId, ativarProduto } = req.body;
 
   const idProd = parseInt(produtoCodigo, 10);
   const novaQtde = parseFloat(quantidadeInformada);
@@ -175,6 +342,47 @@ app.post('/api/auditoria', async (req, res) => {
     if (prodExists.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: `Produto id_prod=${idProd} não encontrado.` });
+    }
+
+    // Verifica situação ATIVO / INATIVO em eq_prod_com
+    const sitRes = await client.query(
+      `SELECT c.id_prod_com, COALESCE(UPPER(ts.descricao), 'ATIVO') AS situacao
+       FROM public.eq_prod_com c
+       LEFT JOIN public.tb_tipo_situacao ts ON ts.id_tipo_situacao = c.id_tipo_situacao
+       WHERE c.id_prod = $1
+       ORDER BY CASE WHEN c.id_emp = $2 THEN 0 ELSE 1 END, c.id_emp ASC
+       LIMIT 1
+       FOR UPDATE OF c`,
+      [idProd, empId]
+    );
+
+    if (sitRes.rows.length > 0) {
+      const sitAtual = String(sitRes.rows[0].situacao || 'ATIVO').trim().toUpperCase();
+      if (sitAtual !== 'ATIVO') {
+        if (!ativarProduto) {
+          await client.query('ROLLBACK');
+          return res.status(409).json({
+            codigoErro: 'PRODUTO_INATIVO',
+            situacao: sitAtual,
+            error: `Este produto está ${sitAtual}. Deseja colocá-lo como ATIVO para lançar o estoque?`,
+          });
+        }
+        const idAtivo = await resolverIdSituacaoAtivo(client);
+        const updEmp = await client.query(
+          `UPDATE public.eq_prod_com
+           SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+           WHERE id_prod = $2 AND id_emp = $3`,
+          [idAtivo, idProd, empId]
+        );
+        if (updEmp.rowCount === 0) {
+          await client.query(
+            `UPDATE public.eq_prod_com
+             SET id_tipo_situacao = $1, dt_hr_ult_alteracao = NOW()
+             WHERE id_prod = $2`,
+            [idAtivo, idProd]
+          );
+        }
+      }
     }
 
     // Bloqueia e obtém exatamente o registro de estoque principal (priorizando id_tipo_estoque = 1)
@@ -1149,22 +1357,160 @@ app.get('/api/app/version', (req, res) => {
 const GITHUB_APK_URL = 'https://github.com/DennerItba/wdtech-stock/releases/latest/download/WDTECH-Stock.apk';
 const GITHUB_RELEASES_URL = 'https://github.com/DennerItba/wdtech-stock/releases/latest';
 
-// Informações de instalação disponíveis (APK publicado no GitHub + PWA)
-app.get('/api/app/install-info', (req, res) => {
+function findLocalApkPath() {
+  const candidates = [
+    path.join(__dirname, 'downloads', 'wdtech-stock.apk'),
+    path.join(__dirname, 'downloads', 'WDTECH-Stock.apk'),
+    path.join(__dirname, '..', 'apk', 'WDTECH-Stock.apk'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function isVpnOrVirtualInterface(name) {
+  const n = (name || '').toLowerCase();
+  return /vpn|kaspersky|wireguard|wg\b|tailscale|zerotier|hamachi|wsl|vethernet|hyper-v|docker|vmware|virtualbox|vbox|tun\b|tap\b|loopback/.test(n);
+}
+
+function getLocalNetworkIps() {
+  const interfaces = os.networkInterfaces();
+  const ips = [];
+  for (const [name, addrs] of Object.entries(interfaces)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+        const isVpn = isVpnOrVirtualInterface(name);
+        ips.push({ interface: name, ip: addr.address, isVpnOrVirtual: isVpn });
+      }
+    }
+  }
+  // Prioriza Wi-Fi / Ethernet na rede local (192.168.x.x / 10.x.x.x) antes de VPNs/adaptadores virtuais
+  ips.sort((a, b) => {
+    if (a.isVpnOrVirtual !== b.isVpnOrVirtual) return a.isVpnOrVirtual ? 1 : -1;
+    const score = (item) => {
+      let s = 0;
+      if (/wi-fi|wifi|wlan/i.test(item.interface)) s -= 20;
+      else if (/ethernet|eth/i.test(item.interface)) s -= 10;
+      if (item.ip.startsWith('192.168.')) s -= 10;
+      else if (item.ip.startsWith('10.')) s -= 5;
+      return s;
+    };
+    return score(a) - score(b);
+  });
+  return ips;
+}
+
+async function generateQrDataUrl(text) {
+  if (!text) return '';
+  return QRCode.toDataURL(String(text), {
+    width: 300,
+    margin: 2,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#0F172A',
+      light: '#FFFFFF',
+    },
+  });
+}
+
+// Gera QR Code (PNG ou SVG) localmente para instalação em outros celulares
+app.get('/api/qrcode', async (req, res) => {
+  const text = String(req.query.text || req.query.url || '').trim();
+  if (!text || text.length > 2048) {
+    return res.status(400).json({ erro: 'Parâmetro text inválido.' });
+  }
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.query.format === 'svg') {
+      const svg = await QRCode.toString(text, {
+        type: 'svg',
+        width: 300,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#0F172A', light: '#FFFFFF' },
+      });
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      return res.send(svg);
+    }
+    const pngBuffer = await QRCode.toBuffer(text, {
+      type: 'png',
+      width: 320,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0F172A', light: '#FFFFFF' },
+    });
+    res.setHeader('Content-Type', 'image/png');
+    return res.send(pngBuffer);
+  } catch (err) {
+    return res.status(500).json({ erro: 'Falha ao gerar QR Code.', detalhes: err.message });
+  }
+});
+
+// Informações de instalação disponíveis (APK local Wi-Fi + APK GitHub + PWA + QR Codes)
+app.get('/api/app/install-info', async (req, res) => {
+  const ips = getLocalNetworkIps();
+  const requestedIp = String(req.query.ip || '').trim();
+  const reqHost = (req.headers.host || '').split(':')[0];
+  const validReqHost = reqHost && reqHost !== 'localhost' && reqHost !== '127.0.0.1' ? reqHost : '';
+  const selectedIp =
+    (requestedIp && ips.some((i) => i.ip === requestedIp) ? requestedIp : '') ||
+    (ips[0] ? ips[0].ip : '') ||
+    validReqHost ||
+    '127.0.0.1';
+
+  const localApkPath = findLocalApkPath();
+  const localApkDisponivel = Boolean(localApkPath);
+  const localApkUrl = `http://${selectedIp}:${PORT}/download/wdtech-stock.apk?local=1`;
+  const portalUrl = `http://${selectedIp}:${PORT}/instalar`;
+  const appUrl = `http://${selectedIp}:${PORT}/`;
+
+  let qrCodes = {
+    apkLocal: '',
+    apkGithub: '',
+    portal: '',
+    app: '',
+  };
+  try {
+    const [qrApkLocal, qrApkGithub, qrPortal, qrApp] = await Promise.all([
+      localApkDisponivel ? generateQrDataUrl(localApkUrl) : Promise.resolve(''),
+      generateQrDataUrl(GITHUB_APK_URL),
+      generateQrDataUrl(portalUrl),
+      generateQrDataUrl(appUrl),
+    ]);
+    qrCodes = {
+      apkLocal: qrApkLocal,
+      apkGithub: qrApkGithub,
+      portal: qrPortal,
+      app: qrApp,
+    };
+  } catch (err) {
+    console.warn('⚠️ Falha ao gerar QR Codes em /api/app/install-info:', err.message);
+  }
+
   return res.json({
+    version: getServerAppVersion().version,
     apkDisponivel: true,
     apkUrl: GITHUB_APK_URL,
+    localApkDisponivel,
+    localApkUrl,
     githubReleasesUrl: GITHUB_RELEASES_URL,
     pwaUrl: '/',
     installPageUrl: '/instalar',
+    portalUrl,
+    appUrl,
+    selectedIp,
+    ips,
+    qrCodes,
   });
 });
 
-// Download do APK nativo para Android via GitHub Releases (funciona em qualquer rede/celular)
+// Download do APK nativo para Android (Wi-Fi local se ?local=1 e existir, senão GitHub Releases)
 app.get('/download/wdtech-stock.apk', (req, res) => {
   if (req.query.local === '1') {
-    const apkPath = path.join(__dirname, 'downloads', 'wdtech-stock.apk');
-    if (fs.existsSync(apkPath)) {
+    const apkPath = findLocalApkPath();
+    if (apkPath) {
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
       res.setHeader('Content-Disposition', 'attachment; filename="WDTECH-Stock.apk"');
       return res.sendFile(apkPath);
@@ -1174,8 +1520,17 @@ app.get('/download/wdtech-stock.apk', (req, res) => {
 });
 
 // Portal unificado de instalação para iOS (iPhone/iPad) e Android
-app.get('/instalar', (req, res) => {
-  const host = (req.headers.host || '192.168.1.11:3000').split(':')[0];
+app.get('/instalar', async (req, res) => {
+  const ips = getLocalNetworkIps();
+  const reqHost = (req.headers.host || '').split(':')[0];
+  const bestIp = (ips[0] && ips[0].ip) || (reqHost && reqHost !== 'localhost' && reqHost !== '127.0.0.1' ? reqHost : '192.168.1.11');
+  const localApkDisponivel = Boolean(findLocalApkPath());
+  const localApkUrl = `http://${bestIp}:${PORT}/download/wdtech-stock.apk?local=1`;
+  const portalUrl = `http://${bestIp}:${PORT}/instalar`;
+  const defaultQrTarget = localApkDisponivel ? localApkUrl : GITHUB_APK_URL;
+  const defaultQrTitle = localApkDisponivel ? 'APK Android (Wi-Fi Local — Mais rápido)' : 'APK Android (GitHub)';
+  const qrDefaultDataUrl = await generateQrDataUrl(defaultQrTarget).catch(() => '');
+
   res.setHeader('Cache-Control', 'no-store');
   res.send(`<!DOCTYPE html>
 <html lang="pt-BR">
@@ -1196,6 +1551,12 @@ app.get('/instalar', (req, res) => {
     .btn-green { background: #00875A; }
     .btn-dark { background: #172B4D; }
     .note { font-size: 12px; color: #5E6C84; margin-top: 6px; }
+    .qr-box { text-align: center; background: #F8FAFC; border: 1px solid #DFE1E6; border-radius: 12px; padding: 16px; margin-top: 10px; }
+    .qr-box img { width: 220px; height: 220px; border-radius: 8px; background: #fff; padding: 8px; border: 1px solid #E2E8F0; }
+    .qr-tabs { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-bottom: 12px; }
+    .qr-tab { border: 1px solid #CBD5E1; background: #fff; color: #334155; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 999px; cursor: pointer; }
+    .qr-tab.active { background: #0747A6; color: #fff; border-color: #0747A6; }
+    .qr-url { font-family: monospace; font-size: 11px; color: #475569; word-break: break-all; margin-top: 8px; }
   </style>
 </head>
 <body>
@@ -1211,21 +1572,47 @@ app.get('/instalar', (req, res) => {
   </div>
 
   <div class="card">
-    <h2>Android (Instalador APK direto pelo GitHub)</h2>
+    <h2>Instalar em Outros Celulares via QR Code</h2>
+    <div class="note" style="margin-bottom:10px;">Aponte a câmera do outro celular para o QR Code abaixo:</div>
+    <div class="qr-tabs">
+      ${localApkDisponivel ? `<button class="qr-tab active" onclick="setQr('${localApkUrl}', 'APK Android (Wi-Fi Local — Mais rápido)', this)">APK Wi-Fi Local</button>` : ''}
+      <button class="qr-tab ${localApkDisponivel ? '' : 'active'}" onclick="setQr('${GITHUB_APK_URL}', 'APK Android (GitHub — Qualquer internet)', this)">APK GitHub</button>
+      <button class="qr-tab" onclick="setQr('${portalUrl}', 'Portal iPhone / Android (Wi-Fi Local)', this)">Portal iPhone / Android</button>
+    </div>
+    <div class="qr-box">
+      <div id="qr-title" style="font-size:13px;font-weight:700;color:#0747A6;margin-bottom:8px;">${defaultQrTitle}</div>
+      <img id="qr-img" src="${qrDefaultDataUrl}" alt="QR Code de Instalação" />
+      <div id="qr-url" class="qr-url">${defaultQrTarget}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Android (Instalador APK)</h2>
+    ${localApkDisponivel ? `<a class="btn btn-green" href="/download/wdtech-stock.apk?local=1">Baixar APK pelo Wi-Fi Local (Instantâneo)</a>` : ''}
     <a class="btn" href="${GITHUB_APK_URL}">Baixar Instalador Android (.APK) via GitHub</a>
-    <div class="step"><b>Passo 1:</b> O download é feito diretamente do <b>GitHub</b> (funciona em qualquer celular e qualquer internet, sem depender de IP local).</div>
-    <div class="step"><b>Passo 2:</b> Abra o arquivo <b>WDTECH-Stock.apk</b> baixado para instalar. Se o Android pedir, permita <i>Instalar apps desconhecidos</i> no navegador.</div>
+    <div class="step"><b>Passo 1:</b> Baixe o arquivo <b>WDTECH-Stock.apk</b> acima (pelo Wi-Fi local ou GitHub).</div>
+    <div class="step"><b>Passo 2:</b> Abra o arquivo baixado para instalar. Se o Android pedir, permita <i>Instalar apps desconhecidos</i> no navegador.</div>
     <div class="step"><b>Pelo Chrome (Sem baixar APK):</b> Abra o aplicativo no Chrome, toque nos <b>3 pontinhos (⋮)</b> e escolha <b>Adicionar à tela inicial / Instalar aplicativo</b>.</div>
   </div>
 
   <div class="card">
     <h2>iPhone / iPad (iOS Safari)</h2>
-    <div class="step"><b>Passo 1:</b> Abra o aplicativo em HTTPS seguro no <b>Safari</b> (sem aviso de segurança).</div>
+    <div class="step"><b>Passo 1:</b> Abra o aplicativo no <b>Safari</b>.</div>
     <div class="step"><b>Passo 2:</b> Toque no ícone <b>Compartilhar</b> (quadrado com seta para cima <b>↑</b> na barra do Safari).</div>
     <div class="step"><b>Passo 3:</b> Role para baixo e toque em <b>"Adicionar à Tela de Início"</b> → <b>"Adicionar"</b>.</div>
-    <a class="btn btn-dark" href="/certificado">Se estiver no Wi-Fi local (${host}), liberar Certificado iPhone</a>
+    <a class="btn btn-dark" href="/certificado">Se estiver no Wi-Fi local (${bestIp}), liberar Certificado iPhone</a>
     <p class="note">O ícone do WDTECH Stock ficará instalado na tela inicial em modo aplicativo tela cheia.</p>
   </div>
+
+  <script>
+    function setQr(url, title, btn) {
+      document.querySelectorAll('.qr-tab').forEach(function (b) { b.classList.remove('active'); });
+      if (btn) btn.classList.add('active');
+      document.getElementById('qr-title').textContent = title;
+      document.getElementById('qr-url').textContent = url;
+      document.getElementById('qr-img').src = '/api/qrcode?text=' + encodeURIComponent(url);
+    }
+  </script>
 </body>
 </html>`);
 });
@@ -1276,8 +1663,30 @@ app.use((req, res, next) => {
   next();
 });
 
+// getLocalNetworkIps definida acima junto às rotas de instalação/QR Code
+
+app.get('/api/network-info', (req, res) => {
+  const ips = getLocalNetworkIps();
+  res.json({
+    sucesso: true,
+    ips,
+    httpUrls: ips.map((i) => `http://${i.ip}:${PORT}`),
+    httpsUrls: ips.map((i) => `https://${i.ip}:${HTTPS_PORT}`),
+  });
+});
+
 http.createServer(app).listen(PORT, '0.0.0.0', () => {
   console.log(`🚀 Servidor HTTP Ativo na porta ${PORT} (Frontend + API PostgreSQL ANSG)`);
+  const ips = getLocalNetworkIps();
+  ips.forEach((i) => console.log(`   ➜ HTTP  (${i.interface}): http://${i.ip}:${PORT}`));
+});
+
+const altServer = http.createServer(app);
+altServer.on('error', (err) => {
+  if (err.code !== 'EADDRINUSE') console.warn(`⚠️ Porta ${ALT_HTTP_PORT} indisponível:`, err.message);
+});
+altServer.listen(ALT_HTTP_PORT, '0.0.0.0', () => {
+  console.log(`🚀 Servidor HTTP Alternativo Ativo na porta ${ALT_HTTP_PORT}`);
 });
 
 const keyPath = path.join(__dirname, 'cert', 'server.key');
@@ -1289,6 +1698,8 @@ if (fs.existsSync(keyPath) && fs.existsSync(certPath)) {
   };
   https.createServer(tlsOptions, app).listen(HTTPS_PORT, '0.0.0.0', () => {
     console.log(`🔒 Servidor HTTPS Ativo na porta ${HTTPS_PORT} (Câmera Ao Vivo iOS/Android)`);
+    const ips = getLocalNetworkIps();
+    ips.forEach((i) => console.log(`   ➜ HTTPS (${i.interface}): https://${i.ip}:${HTTPS_PORT}`));
   });
 } else {
   console.warn('⚠️ Certificados TLS não encontrados em ./cert; apenas HTTP ativo.');
